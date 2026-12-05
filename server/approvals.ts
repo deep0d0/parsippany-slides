@@ -5,8 +5,25 @@ import type { ApprovalQueue, ApprovalStatus, ApprovalSubmission } from "../src/s
 import { MAX_MEDIA_BYTES } from "../src/shared/types";
 import type { TelegramIncomingMessage, TelegramService } from "./telegram";
 
-export const SUBMISSION_GREETING =
-  "Jai Swāminārāyān. You have reached the BAPS Parsippany Slides Bot. Have something to send in to be shown for announcements? Upload your image as an uncompressed file (not photo) and it will be sent for review. If you need to add text on top of this image, please do so in PowerPoint and export as an image (PNG or JPEG).";
+/** The welcome, laid out for Telegram's HTML parse mode. */
+export const SUBMISSION_GREETING_HTML = [
+  "Jai Swāminārāyān.",
+  "",
+  "You have reached the <b>BAPS Parsippany Slides Bot</b>.",
+  "",
+  "Have something to send in to be shown for announcements? Upload your image as an <b>uncompressed file</b> (not photo) and it will be sent for review.",
+  "",
+  "If you need to add text on top of this image, please do so in <b>PowerPoint</b> and export as an image (<b>PNG or JPEG</b>).",
+].join("\n");
+
+/** Sent once a file is safely in the review queue. */
+export const SUBMISSION_RECEIVED_HTML = [
+  "<b>Thank you.</b>",
+  "",
+  "Your image has been received and is awaiting approval from the <b>AV Team</b>.",
+  "",
+  "Please notify the announcement team as well to make them aware of this announcement.",
+].join("\n");
 
 const PHOTO_HELP =
   "Telegram compresses photos. Please send the slide as a file instead — attach it as a document so it stays uncompressed.";
@@ -183,7 +200,7 @@ export class ApprovalService {
     const chatId = String(message.chat.id);
     const text = message.text?.trim() ?? "";
     if (/^\/start(?:@\w+)?(?:\s|$)/i.test(text)) {
-      await this.reply(chatId, SUBMISSION_GREETING);
+      await this.replyHtml(chatId, SUBMISSION_GREETING_HTML);
       return;
     }
     if (Array.isArray(message.photo) && message.photo.length > 0) {
@@ -253,7 +270,9 @@ export class ApprovalService {
     } catch (error) {
       console.error(`approvals: could not save the queue: ${error instanceof Error ? error.message : "unknown error"}`);
       await this.reply(chatId, SAVE_FAILED);
+      return;
     }
+    await this.replyHtml(chatId, SUBMISSION_RECEIVED_HTML);
   }
 
   async review(
@@ -370,8 +389,16 @@ export class ApprovalService {
   }
 
   private async reply(chatId: string, message: string): Promise<void> {
+    await this.send(chatId, message, false);
+  }
+
+  private async replyHtml(chatId: string, message: string): Promise<void> {
+    await this.send(chatId, message, true);
+  }
+
+  private async send(chatId: string, message: string, html: boolean): Promise<void> {
     try {
-      await this.telegram.sendMessage(chatId, message);
+      await this.telegram.sendMessage(chatId, message, { html });
     } catch (error) {
       console.warn(`approvals: could not message ${chatId}: ${error instanceof Error ? error.message : "unknown error"}`);
     }

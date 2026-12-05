@@ -216,11 +216,12 @@ export class TelegramService {
     this.ensurePolling();
   }
 
-  async sendMessage(chatId: string, message: string): Promise<void> {
+  async sendMessage(chatId: string, message: string, options: { html?: boolean } = {}): Promise<void> {
     await this.call("sendMessage", {
       chat_id: chatId,
       text: message,
       disable_web_page_preview: true,
+      ...(options.html ? { parse_mode: "HTML" } : {}),
     });
   }
 

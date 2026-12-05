@@ -84,7 +84,8 @@ not reposted.
 
 People can message the same bot a finished slide for announcements. Send `/start` for the bot's
 instructions. A PNG or JPEG sent as a **file** (not a Telegram photo, which is compressed) goes
-into the approval queue at `/approvals`; text sent in the caption travels with it.
+into the approval queue at `/approvals`; text sent in the caption travels with it, and the bot
+replies that the image is awaiting AV review.
 
 Only files sent to the bot enter this queue. Slides added or edited in the editor do not need
 review. When AV accepts a submission, the server appends the image to the end of the live deck as
