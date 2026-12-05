@@ -33,7 +33,8 @@ archived or deleted, and an archived deck cannot be opened until it is restored.
 ## Slide archive
 
 Decks, uploaded images, and the deck-library index live in `SLIDES_ARCHIVE_DIR`. The app image
-ships only a blank starter slide and contains no deck content. On unRAID the template mounts
+ships only a blank starter slide plus the two short Telegram help recordings, and contains no
+announcement deck files. On unRAID the template mounts
 `/mnt/user/AVMandal Files/Sponsorship Slides Archive` at `/slides`. The app creates `decks/`,
 `media/`, and `library.json` there. `DATA_DIR` keeps the live room state, Telegram settings, and the
 approval queue. Images embedded in a PowerPoint, or uploaded directly, can be up to 20 MB each; the
@@ -86,6 +87,12 @@ People can message the same bot a finished slide for announcements. Send `/start
 instructions. A PNG or JPEG sent as a **file** (not a Telegram photo, which is compressed) goes
 into the approval queue at `/approvals`; text sent in the caption travels with it, and the bot
 replies that the image is awaiting AV review.
+
+The welcome also has two buttons that play short screen recordings: exporting a slide from
+PowerPoint as an image, and sending that image as a file instead of a photo. The clips live in
+`public/telegram-help/` and are included in the build. They were recorded on a Mac, so their
+captions note that Windows may look slightly different. After a file is queued, a **Send another
+slide** button appears at the bottom of the chat and shows the welcome and help buttons again.
 
 Only files sent to the bot enter this queue. Slides added or edited in the editor do not need
 review. When AV accepts a submission, the server appends the image to the end of the live deck as
@@ -186,10 +193,11 @@ container (icon, WebUI button, start/stop, logs, autostart).
 Every push to `main` builds a `linux/amd64` image with GitHub Actions and publishes it to
 `ghcr.io/deep0d0/parsippany-slides:latest`.
 
-The image contains only the app and a blank starter deck; the archive is never copied into it.
-The repository and the `ghcr.io/deep0d0/parsippany-slides` package are public, so unRAID pulls
-`latest` without a registry credential. The public repository and package contain no deck
-content, and the older image versions have been removed.
+The image contains only the app, a blank starter deck, and the two Telegram help recordings; the
+archive is never copied into it. The repository and the `ghcr.io/deep0d0/parsippany-slides`
+package are public, so unRAID pulls `latest` without a registry credential. They contain no
+announcement deck files; the export recording shows a sample Diwali sponsorship deck, with
+personal desktop details masked. The older image versions have been removed.
 
 ### 1. Install the template once
 

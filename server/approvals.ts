@@ -3,7 +3,12 @@ import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { basename, dirname, extname } from "node:path";
 import type { ApprovalQueue, ApprovalStatus, ApprovalSubmission } from "../src/shared/types";
 import { MAX_MEDIA_BYTES } from "../src/shared/types";
-import type { TelegramIncomingMessage, TelegramService } from "./telegram";
+import type {
+  TelegramCallbackQuery,
+  TelegramIncomingMessage,
+  TelegramSendOptions,
+  TelegramService,
+} from "./telegram";
 
 /** The welcome, laid out for Telegram's HTML parse mode. */
 export const SUBMISSION_GREETING_HTML = [
@@ -25,6 +30,46 @@ export const SUBMISSION_RECEIVED_HTML = [
   "Please notify the announcement team as well to make them aware of this announcement.",
 ].join("\n");
 
+const HELP_EXPORT = "help:export";
+const HELP_FILE = "help:file";
+const START_OVER_BUTTON = "🔄 Send another slide";
+const START_OVER_PATTERN = /^(?:🔄\s*)?send another (?:slide|request)$/i;
+const WINDOWS_NOTE = "<i>Recorded on a Mac, so the steps may look slightly different on Windows.</i>";
+const EXPORT_STEPS =
+  "File → Export… on a Mac, or File → Save As on Windows, then choose PNG or JPEG.";
+const FILE_STEPS =
+  "Tap 📎 and choose <b>File</b>, then pick your PNG or JPEG. The <b>Photo</b> option compresses the image.";
+
+const GREETING_BUTTONS = [
+  [{ text: "🖼️ Export a slide as an image", callback_data: HELP_EXPORT }],
+  [{ text: "📎 Send as a file, not a photo", callback_data: HELP_FILE }],
+];
+
+type HelpVideo = { filename: string; caption: string; fallback: string };
+
+const HELP_VIDEOS = new Map<string, HelpVideo>([
+  [
+    HELP_EXPORT,
+    {
+      filename: "export-slide.mp4",
+      caption: `<b>Export a slide from PowerPoint</b>\n\n${WINDOWS_NOTE}\n\n${EXPORT_STEPS}`,
+      fallback: `<b>Export a slide from PowerPoint</b>\n\n${WINDOWS_NOTE}\n\nThe video could not be sent right now. ${EXPORT_STEPS}`,
+    },
+  ],
+  [
+    HELP_FILE,
+    {
+      filename: "send-as-file.mp4",
+      caption: `<b>Send a slide as a file, not a photo</b>\n\n${WINDOWS_NOTE}\n\n${FILE_STEPS}`,
+      fallback: `<b>Send a slide as a file, not a photo</b>\n\n${WINDOWS_NOTE}\n\nThe video could not be sent right now. ${FILE_STEPS}`,
+    },
+  ],
+]);
+
+export function isHelpVideoFile(filename: string): boolean {
+  return [...HELP_VIDEOS.values()].some((video) => video.filename === filename);
+}
+
 const PHOTO_HELP =
   "Telegram compresses photos. Please send the slide as a file instead — attach it as a document so it stays uncompressed.";
 const FORMAT_HELP =
@@ -45,6 +90,7 @@ export type ApprovalAction = "approve" | "trash";
 type ApprovalHost = {
   saveSharedMedia: (bytes: Uint8Array, extension: string) => Promise<string>;
   addSubmissionSlide: (src: string) => Promise<string>;
+  loadHelpVideo: (filename: string) => Promise<Uint8Array | null>;
 };
 
 type StoredSubmission = {
@@ -199,8 +245,8 @@ export class ApprovalService {
     if (!this.loaded) return;
     const chatId = String(message.chat.id);
     const text = message.text?.trim() ?? "";
-    if (/^\/start(?:@\w+)?(?:\s|$)/i.test(text)) {
-      await this.replyHtml(chatId, SUBMISSION_GREETING_HTML);
+    if (START_OVER_PATTERN.test(text) || /^\/start(?:@\w+)?(?:\s|$)/i.test(text)) {
+      await this.welcome(chatId);
       return;
     }
     if (Array.isArray(message.photo) && message.photo.length > 0) {
@@ -272,7 +318,47 @@ export class ApprovalService {
       await this.reply(chatId, SAVE_FAILED);
       return;
     }
-    await this.replyHtml(chatId, SUBMISSION_RECEIVED_HTML);
+    await this.replyHtml(chatId, SUBMISSION_RECEIVED_HTML, {
+      keyboard: [[START_OVER_BUTTON]],
+    });
+  }
+
+  /** Send the recorded how-to for a welcome button. */
+  async handleCallback(query: TelegramCallbackQuery): Promise<void> {
+    const chatId = query.message ? String(query.message.chat.id) : "";
+    const help = query.data ? HELP_VIDEOS.get(query.data) : undefined;
+    try {
+      await this.telegram.answerCallbackQuery(query.id);
+    } catch (error) {
+      console.warn(
+        `approvals: could not answer a button tap: ${error instanceof Error ? error.message : "unknown error"}`,
+      );
+    }
+    if (!chatId || !help) return;
+
+    let bytes: Uint8Array | null = null;
+    try {
+      bytes = await this.host.loadHelpVideo(help.filename);
+    } catch (error) {
+      console.warn(
+        `approvals: could not read ${help.filename}: ${error instanceof Error ? error.message : "unknown error"}`,
+      );
+    }
+    if (bytes) {
+      try {
+        await this.telegram.sendVideo(chatId, bytes, help.filename, help.caption);
+        return;
+      } catch (error) {
+        console.warn(
+          `approvals: could not send ${help.filename}: ${error instanceof Error ? error.message : "unknown error"}`,
+        );
+      }
+    }
+    await this.replyHtml(chatId, help.fallback);
+  }
+
+  private async welcome(chatId: string): Promise<void> {
+    await this.send(chatId, SUBMISSION_GREETING_HTML, { html: true, inline: GREETING_BUTTONS });
   }
 
   async review(
@@ -389,16 +475,20 @@ export class ApprovalService {
   }
 
   private async reply(chatId: string, message: string): Promise<void> {
-    await this.send(chatId, message, false);
+    await this.send(chatId, message, {});
   }
 
-  private async replyHtml(chatId: string, message: string): Promise<void> {
-    await this.send(chatId, message, true);
+  private async replyHtml(
+    chatId: string,
+    message: string,
+    options: Omit<TelegramSendOptions, "html"> = {},
+  ): Promise<void> {
+    await this.send(chatId, message, { html: true, ...options });
   }
 
-  private async send(chatId: string, message: string, html: boolean): Promise<void> {
+  private async send(chatId: string, message: string, options: TelegramSendOptions): Promise<void> {
     try {
-      await this.telegram.sendMessage(chatId, message, { html });
+      await this.telegram.sendMessage(chatId, message, options);
     } catch (error) {
       console.warn(`approvals: could not message ${chatId}: ${error instanceof Error ? error.message : "unknown error"}`);
     }

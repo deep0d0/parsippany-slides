@@ -64,10 +64,24 @@ type Message = {
   photo?: unknown[];
 };
 export type TelegramIncomingMessage = Message;
+type CallbackQuery = {
+  id: string;
+  from?: User;
+  message?: Message;
+  data?: string;
+};
+export type TelegramCallbackQuery = CallbackQuery;
+export type TelegramInlineButton = { text: string; callback_data: string };
+export type TelegramSendOptions = {
+  html?: boolean;
+  inline?: TelegramInlineButton[][];
+  keyboard?: string[][];
+};
 type Sent = { message_id: number };
 type Update = {
   update_id?: number;
   message?: Message;
+  callback_query?: CallbackQuery;
   channel_post?: { chat?: Chat };
   my_chat_member?: { chat?: Chat };
 };
@@ -132,6 +146,7 @@ export class TelegramService {
   private syncing = false;
   private channelCandidates: Chat[] = [];
   private inbox: ((message: TelegramIncomingMessage) => Promise<void>) | null = null;
+  private callback: ((query: TelegramCallbackQuery) => Promise<void>) | null = null;
   private polling = false;
   private pollingPaused = false;
   private stopping = false;
@@ -216,13 +231,43 @@ export class TelegramService {
     this.ensurePolling();
   }
 
-  async sendMessage(chatId: string, message: string, options: { html?: boolean } = {}): Promise<void> {
+  /** Register the handler for inline keyboard buttons such as the help videos. */
+  setCallbackHandler(handler: (query: TelegramCallbackQuery) => Promise<void>): void {
+    this.callback = handler;
+  }
+
+  async sendMessage(chatId: string, message: string, options: TelegramSendOptions = {}): Promise<void> {
+    // Telegram allows one reply markup per message; inline buttons take priority.
+    const markup = options.inline
+      ? { inline_keyboard: options.inline }
+      : options.keyboard
+        ? {
+            keyboard: options.keyboard.map((row) => row.map((label) => ({ text: label }))),
+            resize_keyboard: true,
+            is_persistent: true,
+          }
+        : null;
     await this.call("sendMessage", {
       chat_id: chatId,
       text: message,
       disable_web_page_preview: true,
       ...(options.html ? { parse_mode: "HTML" } : {}),
+      ...(markup ? { reply_markup: markup } : {}),
     });
+  }
+
+  async sendVideo(chatId: string, bytes: Uint8Array, filename: string, caption: string): Promise<void> {
+    const form = new FormData();
+    form.set("chat_id", chatId);
+    form.set("caption", caption);
+    form.set("parse_mode", "HTML");
+    form.set("supports_streaming", "true");
+    form.set("video", new Blob([bytes.slice().buffer], { type: "video/mp4" }), filename);
+    await this.request("sendVideo", { method: "POST", body: form }, 120_000);
+  }
+
+  async answerCallbackQuery(id: string): Promise<void> {
+    await this.call("answerCallbackQuery", { callback_query_id: id });
   }
 
   async downloadFile(fileId: string): Promise<Uint8Array> {
@@ -607,7 +652,7 @@ export class TelegramService {
           {
             offset: this.config.updateOffset,
             timeout: 10,
-            allowed_updates: ["message", "channel_post", "my_chat_member"],
+            allowed_updates: ["message", "callback_query", "channel_post", "my_chat_member"],
           },
           25_000,
           controller.signal,
@@ -639,6 +684,15 @@ export class TelegramService {
       } catch (error) {
         console.error(
           `[telegram] could not handle update ${update.update_id ?? "unknown"}: ${error instanceof Error ? error.message : "unknown error"}`,
+        );
+      }
+    }
+    if (update.callback_query && this.callback) {
+      try {
+        await this.callback(update.callback_query);
+      } catch (error) {
+        console.error(
+          `[telegram] could not handle a button tap: ${error instanceof Error ? error.message : "unknown error"}`,
         );
       }
     }
@@ -691,13 +745,29 @@ export class TelegramService {
     timeoutMs = 20_000,
     signal?: AbortSignal,
   ): Promise<T> {
+    return this.request<T>(
+      method,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      timeoutMs,
+      signal,
+    );
+  }
+
+  private async request<T>(
+    method: string,
+    init: RequestInit,
+    timeoutMs = 20_000,
+    signal?: AbortSignal,
+  ): Promise<T> {
     this.requireToken();
     const timeout = AbortSignal.timeout(timeoutMs);
     const combined = signal ? AbortSignal.any([timeout, signal]) : timeout;
     const response = await fetch(`${API}/bot${this.config.token}/${method}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      ...init,
       signal: combined,
     }).catch((error: Error) => {
       throw new TelegramError(`Could not reach Telegram: ${error.message}`, 502);

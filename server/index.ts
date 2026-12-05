@@ -17,7 +17,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import seedJson from "../src/data/deck.json";
 import { ensureAttendanceSlide } from "../src/shared/attendance";
 import { reduce, sanitizeSeconds, sanitizeSlides, sanitizeTitle } from "../src/shared/reduce";
-import { ApprovalError, ApprovalService } from "./approvals";
+import { ApprovalError, ApprovalService, isHelpVideoFile } from "./approvals";
 import { TelegramError, TelegramService } from "./telegram";
 import {
   DEFAULT_ADVANCE_SECONDS,
@@ -73,6 +73,7 @@ const STATIC_TYPES: Record<string, string> = {
   ".otf": "font/otf",
   ".ttf": "font/ttf",
   ".txt": "text/plain; charset=utf-8",
+  ".mp4": "video/mp4",
   ".map": "application/json; charset=utf-8",
 };
 
@@ -147,6 +148,7 @@ class Room {
   readonly approvals = new ApprovalService(APPROVALS_FILE, this.telegram, {
     saveSharedMedia: (bytes, extension) => this.saveSharedMedia(bytes, extension),
     addSubmissionSlide: (src) => this.addSubmissionSlide(src),
+    loadHelpVideo: (filename) => this.loadHelpVideo(filename),
   });
   private readonly sockets = new Set<WebSocket>();
   private readonly living = new Set<WebSocket>();
@@ -186,6 +188,7 @@ class Room {
     this.scheduleAutoplay();
     await this.telegram.load();
     await this.approvals.load();
+    this.telegram.setCallbackHandler((query) => this.approvals.handleCallback(query));
     this.telegram.setInbox((message) => this.approvals.ingest(message));
   }
 
@@ -292,6 +295,21 @@ class Room {
     const directory = join(MEDIA_DIR, fileId);
     await mkdir(directory, { recursive: true });
     await writeAtomic(join(directory, name), bytes);
+  }
+
+  /** Read one of the short how-to recordings shipped with the bot. */
+  async loadHelpVideo(filename: string): Promise<Uint8Array | null> {
+    if (!isHelpVideoFile(filename)) return null;
+    const directories = [join(DIST_DIR, "telegram-help"), join(projectRoot, "public", "telegram-help")];
+    for (const directory of directories) {
+      try {
+        const bytes = new Uint8Array(await readFile(join(directory, filename)));
+        if (bytes.byteLength > 0 && bytes.byteLength <= 50_000_000) return bytes;
+      } catch {
+        // A dev server may run before the first build puts the clip in dist.
+      }
+    }
+    return null;
   }
 
   /** Store a Telegram submission outside any deck so it can be reviewed first. */
