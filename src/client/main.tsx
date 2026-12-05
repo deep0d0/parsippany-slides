@@ -1,5 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { Approvals } from "./approvals";
 import { Editor } from "./editor";
 import { Play } from "./play";
 import { Remote } from "./remote";
@@ -10,6 +11,7 @@ const path = window.location.pathname;
 function App() {
   if (path === "/play" || path.startsWith("/play/")) return <Play />;
   if (path === "/remote" || path.startsWith("/remote/")) return <Remote />;
+  if (path === "/approvals" || path.startsWith("/approvals/")) return <Approvals />;
   return <Editor />;
 }
 

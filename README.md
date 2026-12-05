@@ -10,6 +10,7 @@ on a home server instead of Cloudflare.
 | Editor | `/` | Staff. Add, duplicate, and reorder slides; move and style text boxes; upload PPTX files and images; set timing; tag sponsorship slides; run Tidy up; manage the deck library. |
 | Lobby screen | `/play` | The ProPresenter browser (or a phone, which turns it into the desk remote). No chrome, just the slide. Auto and Hold live here too. |
 | Desk remote | `/remote` | Front desk. Previous, Next, jump list, and Hold. Same layout as a phone on `/play`. |
+| Approvals | `/approvals` | AV. Review slide files sent to the Telegram bot, then accept or trash them. |
 
 Edits, slide changes, Hold, and Auto are pushed to every open page over one WebSocket, so
 the lobby updates while someone types.
@@ -34,8 +35,8 @@ archived or deleted, and an archived deck cannot be opened until it is restored.
 Decks, uploaded images, and the deck-library index live in `SLIDES_ARCHIVE_DIR`. The app image
 ships only a blank starter slide and contains no deck content. On unRAID the template mounts
 `/mnt/user/AVMandal Files/Sponsorship Slides Archive` at `/slides`. The app creates `decks/`,
-`media/`, and `library.json` there. `DATA_DIR` keeps only the live room state and Telegram
-settings. Images embedded in a PowerPoint, or uploaded directly, can be up to 20 MB each; the
+`media/`, and `library.json` there. `DATA_DIR` keeps the live room state, Telegram settings, and the
+approval queue. Images embedded in a PowerPoint, or uploaded directly, can be up to 20 MB each; the
 importer checks extracted artwork before it creates a deck.
 
 ## Tidy up
@@ -79,6 +80,26 @@ the text has been quiet for five minutes. If editing continues, it still refresh
 without an update. There is no fixed weekday or 30-minute polling schedule, and unchanged text is
 not reposted.
 
+## Telegram slide submissions
+
+People can message the same bot a finished slide for announcements. Send `/start` for the bot's
+instructions. A PNG or JPEG sent as a **file** (not a Telegram photo, which is compressed) goes
+into the approval queue at `/approvals`; text sent in the caption travels with it.
+
+Only files sent to the bot enter this queue. Slides added or edited in the editor do not need
+review. When AV accepts a submission, the server appends the image to the end of the live deck as
+a full-slide background and messages the submitter; trashed submissions are never added and the
+submitter is messaged too. If Telegram is unreachable during a decision, the review is still
+saved and the Reviewed section offers a **Retry message** button. Queued submissions are visible
+only in the approval panel; they are not shown on the lobby screen until accepted.
+
+The bot uses long polling, so it does not need a public webhook. Keep the server running and the
+bot token configured in **Digest**. Queue state is in `DATA_DIR/approvals.json`; accepted and
+pending artwork is stored in `SLIDES_ARCHIVE_DIR/media/_shared/`.
+
+> The app has no user login and is intended for a trusted LAN. Anyone who can reach `/approvals`
+> can accept or trash submissions, so do not expose the port to the public internet.
+
 The token is stored on the server in `DATA_DIR/telegram.json` with mode `600`, is never returned
 to the browser, and is not part of the repository. Back that file up with the rest of `data`, or
 re-enter the token after restoring a backup. To move an existing channel connection, copy
@@ -113,7 +134,7 @@ npm run dev          # client on :5173, proxies /api to :8080
 |---|---|---|
 | `PORT` | `8080` | HTTP and WebSocket port. |
 | `HOST` | `0.0.0.0` | Interface to bind. |
-| `DATA_DIR` | `./data` | Room state and Telegram settings. |
+| `DATA_DIR` | `./data` | Room state, Telegram settings, and the approval queue. |
 | `SLIDES_ARCHIVE_DIR` | `DATA_DIR` | Decks, media, and the deck-library index. Mount this on the share. |
 | `DIST_DIR` | `./dist` | Built client. |
 | `API_ORIGIN` | `http://127.0.0.1:8080` | Dev only: where Vite proxies `/api`. |
@@ -123,12 +144,13 @@ npm run dev          # client on :5173, proxies /api to :8080
 ```
 DATA_DIR/
   state.json             live room state; may cache the current deck
-  telegram.json          bot token, channel, message IDs, and digest status (private)
+  telegram.json          bot token, channel, message IDs, update offset, and digest status (private)
+  approvals.json         Telegram submission queue and review history (private)
 
 SLIDES_ARCHIVE_DIR/
   decks/<fileId>.json    every saved deck
   media/<fileId>/<file>  uploaded slide art
-  media/_shared/<file>   background art used by a copied legacy deck
+  media/_shared/<file>   shared art, including Telegram submissions
   library.json           archived deck IDs
 ```
 

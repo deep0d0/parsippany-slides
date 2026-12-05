@@ -159,6 +159,31 @@ export type TelegramStatus = {
   digest: string;
   tagged: number;
   visible: number;
+  inboxPolling: boolean;
+  inboxLastError: string;
+  inboxLastSuccessAt: number;
+};
+
+export type ApprovalStatus = "pending" | "approved" | "trashed";
+
+/** A Telegram image waiting for the AV team to accept or trash it. */
+export type ApprovalSubmission = {
+  id: string;
+  src: string;
+  fileName: string;
+  mime: string;
+  submittedAt: number;
+  status: ApprovalStatus;
+  senderName: string;
+  senderUsername: string;
+  caption?: string;
+  reviewedAt?: number;
+  notifyError?: string;
+};
+
+export type ApprovalQueue = {
+  pending: ApprovalSubmission[];
+  reviewed: ApprovalSubmission[];
 };
 
 export function isMediaUrl(value: string): boolean {

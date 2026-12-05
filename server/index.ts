@@ -17,6 +17,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import seedJson from "../src/data/deck.json";
 import { ensureAttendanceSlide } from "../src/shared/attendance";
 import { reduce, sanitizeSeconds, sanitizeSlides, sanitizeTitle } from "../src/shared/reduce";
+import { ApprovalError, ApprovalService } from "./approvals";
 import { TelegramError, TelegramService } from "./telegram";
 import {
   DEFAULT_ADVANCE_SECONDS,
@@ -26,6 +27,7 @@ import {
   type Deck,
   type RoomState,
   type SavedFile,
+  type Slide,
 } from "../src/shared/types";
 
 const seed = seedJson as Deck;
@@ -50,6 +52,7 @@ const MEDIA_DIR = join(SLIDES_ARCHIVE_DIR, "media");
 const STATE_FILE = join(DATA_DIR, "state.json");
 const LIBRARY_FILE = join(SLIDES_ARCHIVE_DIR, "library.json");
 const TELEGRAM_FILE = join(DATA_DIR, "telegram.json");
+const APPROVALS_FILE = join(DATA_DIR, "approvals.json");
 const ARCHIVE_MIGRATION_FILE = join(DATA_DIR, "archive-migrated.json");
 
 const STATIC_TYPES: Record<string, string> = {
@@ -141,6 +144,10 @@ class Room {
   private readonly files = new Map<string, FileEntry>();
   private readonly archived = new Set<string>();
   readonly telegram = new TelegramService(TELEGRAM_FILE, () => this.state?.deck ?? null);
+  readonly approvals = new ApprovalService(APPROVALS_FILE, this.telegram, {
+    saveSharedMedia: (bytes, extension) => this.saveSharedMedia(bytes, extension),
+    addSubmissionSlide: (src) => this.addSubmissionSlide(src),
+  });
   private readonly sockets = new Set<WebSocket>();
   private readonly living = new Set<WebSocket>();
   private writes: Promise<void> = Promise.resolve();
@@ -178,6 +185,8 @@ class Room {
     await this.queue(() => writeAtomic(STATE_FILE, JSON.stringify(state)));
     this.scheduleAutoplay();
     await this.telegram.load();
+    await this.approvals.load();
+    this.telegram.setInbox((message) => this.approvals.ingest(message));
   }
 
   stop(): void {
@@ -185,6 +194,7 @@ class Room {
     this.timer = null;
     this.timerKey = "off";
     this.telegram.stop();
+    this.approvals.stop();
   }
 
   getState(): RoomState {
@@ -284,6 +294,51 @@ class Room {
     await writeAtomic(join(directory, name), bytes);
   }
 
+  /** Store a Telegram submission outside any deck so it can be reviewed first. */
+  async saveSharedMedia(bytes: Uint8Array, extension: string): Promise<string> {
+    if (bytes.byteLength < 8 || bytes.byteLength > MAX_MEDIA_BYTES) {
+      throw new HttpError(`That image is too large to save. The limit is ${MAX_MEDIA_BYTES / 1_000_000} MB.`, 413);
+    }
+    const safeExtension = extension.toLowerCase() === "jpeg" ? "jpg" : extension.toLowerCase();
+    if (!["png", "jpg"].includes(safeExtension)) {
+      throw new HttpError("Only PNG and JPEG images can be stored.", 415);
+    }
+    const directory = join(MEDIA_DIR, "_shared");
+    await mkdir(directory, { recursive: true });
+    const name = `telegram-${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}.${safeExtension}`;
+    await writeAtomic(join(directory, name), bytes);
+    return `/media/${name}`;
+  }
+
+  /** Add an accepted Telegram image as a full-slide background at the end of the deck. */
+  async addSubmissionSlide(src: string): Promise<string> {
+    if (!/^\/media\/[\w.-]+$/.test(src)) throw new HttpError("That submission image is not available.", 400);
+    const current = this.now;
+    const slide: Slide = {
+      id: `tg-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`,
+      hidden: false,
+      background: src,
+      boxes: [],
+    };
+    const existing = current.deck.slides.find(
+      (item) => item.id.startsWith("tg-") && item.background === src,
+    );
+    if (existing) {
+      // A previous approval may have added the slide before the queue write
+      // failed. Re-saving the current room makes a retry safe and idempotent.
+      await this.save(current);
+      this.broadcast(current);
+      return existing.id;
+    }
+    const last = current.deck.slides.at(-1);
+    const next = reduce(current, { type: "insertSlide", afterId: last?.id ?? null, slide });
+    if (next === current) throw new HttpError("This deck cannot accept another slide.", 400);
+    await this.save(next);
+    this.broadcast(next);
+    this.scheduleAutoplay();
+    return slide.id;
+  }
+
   async readMedia(fileId: string, name: string): Promise<{ mime: string; bytes: Buffer } | null> {
     const target = join(MEDIA_DIR, fileId, name);
     const info = await stat(target).catch(() => null);
@@ -317,7 +372,7 @@ class Room {
   }
 
   async flush(): Promise<void> {
-    await this.writes;
+    await Promise.all([this.writes, this.approvals.flush(), this.telegram.flush()]);
   }
 
   private forget(socket: WebSocket): void {
@@ -336,7 +391,12 @@ class Room {
     const current = this.now;
     const next = reduce(current, parsed);
     if (next === current) return;
-    await this.save(next);
+    try {
+      await this.save(next);
+    } catch (error) {
+      console.error(`slides: could not save an edit: ${error instanceof Error ? error.message : "unknown error"}`);
+      return;
+    }
     this.broadcast(next);
     this.scheduleAutoplay();
   }
@@ -377,7 +437,11 @@ class Room {
     const current = Math.min(state.index, visible.length - 1);
     const next = reduce(state, { type: "index", index: (current + 1) % visible.length });
     if (next !== state) {
-      await this.save(next);
+      try {
+        await this.save(next);
+      } catch (error) {
+        console.error(`slides: could not advance autoplay: ${error instanceof Error ? error.message : "unknown error"}`);
+      }
       this.broadcast(next);
     }
     this.scheduleAutoplay();
@@ -500,7 +564,7 @@ class Room {
     this.writes = run.catch((error: Error) => {
       console.error(`slides: could not save: ${error.message}`);
     });
-    return this.writes;
+    return run;
   }
 
   private broadcast(state: RoomState): void {
@@ -668,6 +732,21 @@ async function handleApi(
     return true;
   }
 
+  if (pathname === "/api/approvals" && req.method === "GET") {
+    sendJson(res, 200, room.approvals.queue());
+    return true;
+  }
+
+  const approval = pathname.match(/^\/api\/approvals\/([\w-]+)\/(approve|trash|notify)$/);
+  if (approval && req.method === "POST") {
+    if (approval[2] === "notify") {
+      sendJson(res, 200, await room.approvals.retryNotification(approval[1]));
+    } else {
+      sendJson(res, 200, await room.approvals.review(approval[1], approval[2] === "approve" ? "approve" : "trash"));
+    }
+    return true;
+  }
+
   if (pathname === "/api/files") {
     if (req.method === "GET") {
       sendJson(res, 200, { current: room.getState().fileId, files: room.listFiles() });
@@ -776,7 +855,7 @@ const server = createServer((req, res) => {
       if (!handled) await serveStatic(req, res, url.pathname);
     })
     .catch((error: unknown) => {
-      if (error instanceof HttpError || error instanceof TelegramError) {
+      if (error instanceof HttpError || error instanceof TelegramError || error instanceof ApprovalError) {
         sendJson(res, error.status, { error: error.message });
         return;
       }

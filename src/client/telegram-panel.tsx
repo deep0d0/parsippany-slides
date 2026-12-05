@@ -122,7 +122,10 @@ export function TelegramPanel({ onClose }: { onClose: () => void }) {
         <div className="sheet-head">
           <div>
             <h2 id="telegram-title">Sponsorship digest</h2>
-            <p className="hint">A text-only post of the live deck&apos;s tagged sponsor slides.</p>
+            <p className="hint">
+              A text-only post of the live deck&apos;s tagged sponsor slides. The same bot also receives slide
+              submissions; send it <code>/start</code> for instructions, then review them in Approvals.
+            </p>
           </div>
           <button type="button" className="tool" onClick={onClose}>
             Close

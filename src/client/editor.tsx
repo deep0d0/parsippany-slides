@@ -533,6 +533,9 @@ export function Editor() {
         </div>
         <Status status={status} hold={state.hold} />
         <nav className="top-links">
+          <a href="/approvals" target="_blank" rel="noreferrer">
+            Approvals
+          </a>
           <a href="/remote" target="_blank" rel="noreferrer">
             Remote
           </a>
