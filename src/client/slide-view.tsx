@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { SLIDE_POINTS, imageTintFilter, isImageBox, type TextBox } from "../shared/types";
+import { SLIDE_BACKGROUND, SLIDE_POINTS, imageTintFilter, isImageBox, type TextBox } from "../shared/types";
 import type { Slide } from "../shared/types";
+import { imagePlacement } from "./media";
 
 type Stage = { w: number; h: number };
 type Frame = Pick<TextBox, "x" | "y" | "w" | "h">;
@@ -48,7 +49,7 @@ export function SlideView({
     <div
       className={editable ? "slide is-editable" : "slide"}
       ref={frameRef}
-      style={slide.backgroundColor ? { backgroundColor: slide.backgroundColor } : undefined}
+      style={{ backgroundColor: slide.backgroundColor ?? SLIDE_BACKGROUND }}
       onPointerDown={
         editable
           ? () => {
@@ -278,31 +279,12 @@ function imageStyle(box: TextBox, stage: Stage): CSSProperties {
   if (!isImageBox(box)) return {};
   const frameW = box.w * stage.w;
   const frameH = box.h * stage.h;
-  if (frameW <= 0 || frameH <= 0) return {};
-  const left = box.cropLeft ?? 0;
-  const right = box.cropRight ?? 0;
-  const top = box.cropTop ?? 0;
-  const bottom = box.cropBottom ?? 0;
-  const sourceW = Math.max(0.1, 1 - left - right);
-  const sourceH = Math.max(0.1, 1 - top - bottom);
-  const sourceAspect = Math.max(0.1, box.aspect ?? 16 / 9) * (sourceW / sourceH);
-  const frameAspect = frameW / frameH;
-  const cover = box.fit !== "contain";
-  let regionW: number;
-  let regionH: number;
-  if ((cover && sourceAspect >= frameAspect) || (!cover && sourceAspect < frameAspect)) {
-    regionH = frameH;
-    regionW = regionH * sourceAspect;
-  } else {
-    regionW = frameW;
-    regionH = regionW / sourceAspect;
-  }
-  const imageW = regionW / sourceW;
-  const imageH = regionH / sourceH;
+  const placement = imagePlacement(box, frameW, frameH);
+  if (!placement) return {};
   return {
     backgroundImage: `url("${box.src}")`,
-    backgroundSize: `${imageW}px ${imageH}px`,
-    backgroundPosition: `${(frameW - regionW) / 2 - left * imageW}px ${(frameH - regionH) / 2 - top * imageH}px`,
+    backgroundSize: `${placement.imageW}px ${placement.imageH}px`,
+    backgroundPosition: `${placement.offsetX}px ${placement.offsetY}px`,
     backgroundRepeat: "no-repeat",
   };
 }

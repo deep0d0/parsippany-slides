@@ -6,7 +6,7 @@ export type ConnectionStatus = "connecting" | "live" | "reconnecting";
 
 type Incoming = RoomState & { type?: string };
 
-export function useRoom(role: "edit" | "play" | "remote") {
+export function useRoom(role: "edit" | "play" | "remote", screen: 1 | 2 = 1) {
   const [state, setState] = useState<RoomState | null>(null);
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const socketRef = useRef<WebSocket | null>(null);
@@ -32,7 +32,7 @@ export function useRoom(role: "edit" | "play" | "remote") {
     let socket: WebSocket | null = null;
 
     const pull = () => {
-      fetch("/api/state")
+      fetch(`/api/state?screen=${screen}`)
         .then((response) => {
           if (!response.ok) throw new Error("state unavailable");
           return response.json() as Promise<RoomState>;
@@ -44,7 +44,7 @@ export function useRoom(role: "edit" | "play" | "remote") {
     const connect = () => {
       if (stopped) return;
       const protocol = location.protocol === "https:" ? "wss" : "ws";
-      socket = new WebSocket(`${protocol}://${location.host}/api/room?role=${role}`);
+      socket = new WebSocket(`${protocol}://${location.host}/api/room?role=${role}&screen=${screen}`);
       socketRef.current = socket;
       socket.onopen = () => {
         attempt = 0;
@@ -77,7 +77,7 @@ export function useRoom(role: "edit" | "play" | "remote") {
       window.clearInterval(poll);
       socket?.close();
     };
-  }, [role]);
+  }, [role, screen]);
 
   return { state, status, send };
 }

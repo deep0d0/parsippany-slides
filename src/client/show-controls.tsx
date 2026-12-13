@@ -9,11 +9,13 @@ export function ShowControls({
   status,
   send,
   fontsReady = true,
+  screen = 1,
 }: {
   state: RoomState | null;
   status: ConnectionStatus;
   send: (message: ClientMessage) => void;
   fontsReady?: boolean;
+  screen?: 1 | 2;
 }) {
   const stripRef = useRef<HTMLDivElement>(null);
   const indexRef = useRef(0);
@@ -86,7 +88,10 @@ export function ShowControls({
   return (
     <main className={state.hold ? "deck-remote is-held" : "deck-remote"}>
       <header className="deck-head">
-        <Status status={status} hold={state.hold} />
+        <div className="deck-head-left">
+          <Status status={status} hold={state.hold} />
+          {screen === 2 ? <span className="deck-screen">Screen 2</span> : null}
+        </div>
         <div className="deck-switches">
           <button
             type="button"

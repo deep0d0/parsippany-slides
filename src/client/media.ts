@@ -1,4 +1,45 @@
-import { MAX_MEDIA_BYTES, isMediaUrl } from "../shared/types";
+import { MAX_MEDIA_BYTES, SLIDE_ASPECT, isImageBox, isMediaUrl, type TextBox } from "../shared/types";
+
+export type ImagePlacement = {
+  imageW: number;
+  imageH: number;
+  offsetX: number;
+  offsetY: number;
+};
+
+/**
+ * Map an image box's frame, fit, and source crop to a background image size and
+ * offset. The lobby screen and the PNG export both use this so they stay equal.
+ */
+export function imagePlacement(box: TextBox, frameW: number, frameH: number): ImagePlacement | null {
+  if (!isImageBox(box) || frameW <= 0 || frameH <= 0) return null;
+  const left = box.cropLeft ?? 0;
+  const right = box.cropRight ?? 0;
+  const top = box.cropTop ?? 0;
+  const bottom = box.cropBottom ?? 0;
+  const sourceW = Math.max(0.1, 1 - left - right);
+  const sourceH = Math.max(0.1, 1 - top - bottom);
+  const sourceAspect = Math.max(0.1, box.aspect ?? SLIDE_ASPECT) * (sourceW / sourceH);
+  const frameAspect = frameW / frameH;
+  const cover = box.fit !== "contain";
+  let regionW: number;
+  let regionH: number;
+  if ((cover && sourceAspect >= frameAspect) || (!cover && sourceAspect < frameAspect)) {
+    regionH = frameH;
+    regionW = regionH * sourceAspect;
+  } else {
+    regionW = frameW;
+    regionH = regionW / sourceAspect;
+  }
+  const imageW = regionW / sourceW;
+  const imageH = regionH / sourceH;
+  return {
+    imageW,
+    imageH,
+    offsetX: (frameW - regionW) / 2 - left * imageW,
+    offsetY: (frameH - regionH) / 2 - top * imageH,
+  };
+}
 
 export function copyBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
   const copy = new Uint8Array(bytes.byteLength);

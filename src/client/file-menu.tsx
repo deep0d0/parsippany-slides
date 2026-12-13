@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { MAX_MEDIA_BYTES } from "../shared/types";
+import { MAX_MEDIA_BYTES, type Slide } from "../shared/types";
 import { DeckLibrary } from "./deck-library";
+import { DownloadPanel } from "./download-panel";
 import { copyBytes } from "./media";
 import { importPptx } from "./pptx";
 
@@ -12,11 +13,20 @@ async function send(label: string, url: string, init: RequestInit): Promise<Resp
   }
 }
 
-export function FileMenu({ currentId }: { currentId: string }) {
+export function FileMenu({
+  currentId,
+  title,
+  slides,
+}: {
+  currentId: string;
+  title: string;
+  slides: Slide[];
+}) {
   const rootRef = useRef<HTMLDivElement>(null);
   const pickerRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [library, setLibrary] = useState(false);
+  const [download, setDownload] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -125,6 +135,17 @@ export function FileMenu({ currentId }: { currentId: string }) {
           >
             Upload PowerPoint…
           </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              setError(null);
+              setDownload(true);
+            }}
+          >
+            Download slides…
+          </button>
         </div>
       ) : null}
       <input
@@ -140,6 +161,7 @@ export function FileMenu({ currentId }: { currentId: string }) {
         }}
       />
       <DeckLibrary open={library} currentId={currentId} onClose={() => setLibrary(false)} />
+      {download ? <DownloadPanel slides={slides} title={title} onClose={() => setDownload(false)} /> : null}
       {busy ? (
         <div className="sheet-back" role="status">
           <p className="sheet-busy">{busy}</p>

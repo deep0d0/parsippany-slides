@@ -486,7 +486,7 @@ export function Editor() {
   return (
     <div className="editor">
       <header className="topbar">
-        <FileMenu currentId={state.fileId} />
+        <FileMenu currentId={state.fileId} title={state.deck.title} slides={state.deck.slides} />
         <div className="brand">
           <span className="brand-name">Slides</span>
           <h1>{state.deck.title}</h1>
@@ -541,6 +541,12 @@ export function Editor() {
           </a>
           <a href="/play" target="_blank" rel="noreferrer">
             Play
+          </a>
+          <a href="/remote2" target="_blank" rel="noreferrer">
+            Remote 2
+          </a>
+          <a href="/play2" target="_blank" rel="noreferrer">
+            Play 2
           </a>
         </nav>
       </header>
@@ -993,13 +999,25 @@ export function Editor() {
               </p>
 
               <label className="field">
-                <span>Play link</span>
+                <span>Play link (screen 1)</span>
                 <input readOnly value={`${origin}/play`} onFocus={(event) => event.currentTarget.select()} />
               </label>
               <label className="field">
-                <span>Remote link</span>
+                <span>Remote link (screen 1)</span>
                 <input readOnly value={`${origin}/remote`} onFocus={(event) => event.currentTarget.select()} />
               </label>
+              <label className="field">
+                <span>Play link (screen 2)</span>
+                <input readOnly value={`${origin}/play2`} onFocus={(event) => event.currentTarget.select()} />
+              </label>
+              <label className="field">
+                <span>Remote link (screen 2)</span>
+                <input readOnly value={`${origin}/remote2`} onFocus={(event) => event.currentTarget.select()} />
+              </label>
+              <p className="hint">
+                Both screens show the same slides. Each screen has its own Next, Previous, Hold, and Auto, so
+                two rooms can run different slides from one deck.
+              </p>
             </>
           ) : null}
         </aside>

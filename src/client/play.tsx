@@ -5,8 +5,8 @@ import { ShowControls } from "./show-controls";
 import { useRoom } from "./use-room";
 import { useHandheld } from "./use-handheld";
 
-export function Play() {
-  const { state, status, send } = useRoom("play");
+export function Play({ screen = 1 }: { screen?: 1 | 2 }) {
+  const { state, status, send } = useRoom("play", screen);
   const handheld = useHandheld();
   const [fontsReady, setFontsReady] = useState(false);
 
@@ -15,7 +15,7 @@ export function Play() {
   const slides = deck ? visibleSlides(deck) : [];
 
   useEffect(() => {
-    document.title = handheld ? "Show" : "Sponsorships";
+    document.title = handheld ? (screen === 2 ? "Show 2" : "Show") : screen === 2 ? "Sponsorships 2" : "Sponsorships";
     if (handheld) {
       delete document.body.dataset.view;
       return;
@@ -24,7 +24,7 @@ export function Play() {
     return () => {
       delete document.body.dataset.view;
     };
-  }, [handheld]);
+  }, [handheld, screen]);
 
   useEffect(() => {
     let cancel = false;
@@ -40,7 +40,8 @@ export function Play() {
     };
   }, []);
 
-  if (handheld) return <ShowControls state={state} status={status} send={send} fontsReady={fontsReady} />;
+  if (handheld)
+    return <ShowControls state={state} status={status} send={send} fontsReady={fontsReady} screen={screen} />;
 
   return (
     <div className="play">

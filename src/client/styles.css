@@ -788,6 +788,7 @@ button:disabled { cursor: default; }
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
+  /* Fallback only; SLIDE_BACKGROUND is set inline. */
   background: #141416;
   overflow: hidden;
   container-type: size;
@@ -2113,4 +2114,61 @@ body[data-view="play"] { cursor: none; background: #000; overflow: hidden; }
 
 @media (max-width: 720px) {
   .approvals-delivery-warning { align-items: flex-start; flex-direction: column; }
+}
+
+.download-sheet { width: min(480px, 100%); }
+
+.download-count {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.download-count b {
+  color: var(--ink);
+  font-size: 18px;
+}
+
+.download-warning {
+  margin: 0 0 12px;
+  color: var(--amber);
+  font-size: 13px;
+}
+
+.download-progress {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.download-bar {
+  height: 4px;
+  margin: 0 0 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.download-bar span {
+  display: block;
+  height: 100%;
+  background: var(--brass);
+  transition: width 140ms linear;
+}
+
+.deck-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.deck-screen {
+  margin: 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(228, 194, 122, 0.14);
+  color: var(--brass);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
 }

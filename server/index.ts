@@ -4,7 +4,8 @@
  * Serves the built client from ./dist, answers the same /api/* routes, and runs
  * the live room over a WebSocket. State lives in DATA_DIR:
  *
- *   state.json             the room the lobby is watching
+ *   state.json             the room the main lobby screen is watching
+ *   state-alt.json         the second screen's own slide, Hold, and Auto
  *   decks/<fileId>.json    every saved deck
  *   media/<fileId>/<name>  uploaded slide art
  */
@@ -22,8 +23,10 @@ import { TelegramError, TelegramService } from "./telegram";
 import {
   DEFAULT_ADVANCE_SECONDS,
   MAX_MEDIA_BYTES,
+  clampIndex,
   isClientMessage,
   visibleSlides,
+  type ClientMessage,
   type Deck,
   type RoomState,
   type SavedFile,
@@ -53,6 +56,7 @@ const STATE_FILE = join(DATA_DIR, "state.json");
 const LIBRARY_FILE = join(SLIDES_ARCHIVE_DIR, "library.json");
 const TELEGRAM_FILE = join(DATA_DIR, "telegram.json");
 const APPROVALS_FILE = join(DATA_DIR, "approvals.json");
+const ALT_STATE_FILE = join(DATA_DIR, "state-alt.json");
 const ARCHIVE_MIGRATION_FILE = join(DATA_DIR, "archive-migrated.json");
 
 const STATIC_TYPES: Record<string, string> = {
@@ -101,6 +105,33 @@ type FileEntry = {
   updated: number;
   slides: number;
 };
+
+/** Screen 1 is the main lobby room. Screen 2 shows the same deck on its own schedule. */
+type Screen = "main" | "alt";
+
+type ScreenTimer = {
+  timer: ReturnType<typeof setTimeout> | null;
+  key: string;
+};
+
+/** Messages that move one screen and must not move the other. */
+function movesScreen(message: ClientMessage): boolean {
+  return message.type === "index" || message.type === "hold" || message.type === "autoplay";
+}
+
+/** A fresh screen state that shares a deck but starts its own show. */
+function screenState(source: RoomState, index = 0): RoomState {
+  return {
+    fileId: source.fileId,
+    deck: structuredClone(source.deck),
+    index: clampIndex(source.deck, index),
+    hold: false,
+    autoplay: false,
+    heldDeck: null,
+    heldIndex: 0,
+    rev: source.rev,
+  };
+}
 
 type OpenBody = {
   title?: string;
@@ -151,10 +182,14 @@ class Room {
     loadHelpVideo: (filename) => this.loadHelpVideo(filename),
   });
   private readonly sockets = new Set<WebSocket>();
+  private readonly altSockets = new Set<WebSocket>();
   private readonly living = new Set<WebSocket>();
+  private alt: RoomState | null = null;
   private writes: Promise<void> = Promise.resolve();
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  private timerKey = "off";
+  private readonly timers: Record<Screen, ScreenTimer> = {
+    main: { timer: null, key: "off" },
+    alt: { timer: null, key: "off" },
+  };
 
   get now(): RoomState {
     if (!this.state) throw new Error("The room has not been loaded yet.");
@@ -185,7 +220,10 @@ class Room {
       });
     }
     await this.queue(() => writeAtomic(STATE_FILE, JSON.stringify(state)));
-    this.scheduleAutoplay();
+    this.alt = await this.loadAltState(state);
+    await this.queue(() => writeAtomic(ALT_STATE_FILE, JSON.stringify(this.alt)));
+    this.scheduleAutoplay("main");
+    this.scheduleAutoplay("alt");
     await this.telegram.load();
     await this.approvals.load();
     this.telegram.setCallbackHandler((query) => this.approvals.handleCallback(query));
@@ -193,15 +231,23 @@ class Room {
   }
 
   stop(): void {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
-    this.timerKey = "off";
+    for (const screen of ["main", "alt"] as const) {
+      const slot = this.timers[screen];
+      if (slot.timer) clearTimeout(slot.timer);
+      slot.timer = null;
+      slot.key = "off";
+    }
     this.telegram.stop();
     this.approvals.stop();
   }
 
-  getState(): RoomState {
-    return this.now;
+  getState(screen: Screen = "main"): RoomState {
+    return screen === "alt" ? this.altState : this.now;
+  }
+
+  private get altState(): RoomState {
+    if (!this.alt) this.alt = screenState(this.now);
+    return this.alt;
   }
 
   listFiles(): SavedFile[] {
@@ -280,9 +326,15 @@ class Room {
       heldIndex: 0,
       rev: this.now.rev + 1,
     };
+    const alt = screenState(next);
+    // Screen 2 has its own revision count. Keep it rising so open tabs accept the new deck.
+    alt.rev = Math.max(alt.rev, this.altState.rev + 1);
     await this.save(next);
+    await this.saveAlt(alt);
     this.broadcast(next);
-    this.scheduleAutoplay();
+    this.broadcastAlt(alt);
+    this.scheduleAutoplay("main");
+    this.scheduleAutoplay("alt");
     return { id, title };
   }
 
@@ -346,14 +398,37 @@ class Room {
       // failed. Re-saving the current room makes a retry safe and idempotent.
       await this.save(current);
       this.broadcast(current);
+      // A retry may run after screen 1 got the slide but screen 2 did not.
+      const alt = this.altState;
+      if (!alt.deck.slides.some((item) => item.id === existing.id)) {
+        const altNext = reduce(alt, {
+          type: "insertSlide",
+          afterId: alt.deck.slides.at(-1)?.id ?? null,
+          slide: existing,
+        });
+        if (altNext !== alt) {
+          await this.saveAlt(altNext);
+          this.broadcastAlt(altNext);
+          this.scheduleAutoplay("alt");
+        }
+      }
       return existing.id;
     }
     const last = current.deck.slides.at(-1);
     const next = reduce(current, { type: "insertSlide", afterId: last?.id ?? null, slide });
     if (next === current) throw new HttpError("This deck cannot accept another slide.", 400);
+    const altCurrent = this.altState;
+    const altNext = reduce(altCurrent, {
+      type: "insertSlide",
+      afterId: altCurrent.deck.slides.at(-1)?.id ?? null,
+      slide,
+    });
     await this.save(next);
+    await this.saveAlt(altNext);
     this.broadcast(next);
-    this.scheduleAutoplay();
+    this.broadcastAlt(altNext);
+    this.scheduleAutoplay("main");
+    this.scheduleAutoplay("alt");
     return slide.id;
   }
 
@@ -364,21 +439,21 @@ class Room {
     return { mime: mediaType(name), bytes: await readFile(target) };
   }
 
-  attach(socket: WebSocket): void {
-    this.sockets.add(socket);
+  attach(socket: WebSocket, screen: Screen = "main"): void {
+    (screen === "alt" ? this.altSockets : this.sockets).add(socket);
     this.living.add(socket);
     socket.on("pong", () => this.living.add(socket));
     socket.on("message", (data) => {
-      void this.receive(data.toString());
+      void this.receive(data.toString(), screen);
     });
     socket.on("close", () => this.forget(socket));
     socket.on("error", () => this.forget(socket));
-    socket.send(JSON.stringify({ type: "state", ...this.now }));
+    socket.send(JSON.stringify({ type: "state", ...this.getState(screen) }));
   }
 
   /** Keeps idle lobby screens from being dropped by proxies, and clears dead ones. */
   keepAlive(): void {
-    for (const socket of this.sockets) {
+    for (const socket of [...this.sockets, ...this.altSockets]) {
       if (!this.living.has(socket)) {
         this.forget(socket);
         socket.terminate();
@@ -395,10 +470,11 @@ class Room {
 
   private forget(socket: WebSocket): void {
     this.sockets.delete(socket);
+    this.altSockets.delete(socket);
     this.living.delete(socket);
   }
 
-  private async receive(raw: string): Promise<void> {
+  private async receive(raw: string, screen: Screen): Promise<void> {
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
@@ -406,6 +482,24 @@ class Room {
       return;
     }
     if (!isClientMessage(parsed)) return;
+
+    if (screen === "alt") {
+      // A lobby or remote for screen 2 can move its own show but cannot edit the deck.
+      if (!movesScreen(parsed)) return;
+      const current = this.altState;
+      const next = reduce(current, parsed);
+      if (next === current) return;
+      try {
+        await this.saveAlt(next);
+      } catch (error) {
+        console.error(`slides: could not save screen 2: ${error instanceof Error ? error.message : "unknown error"}`);
+        return;
+      }
+      this.broadcastAlt(next);
+      this.scheduleAutoplay("alt");
+      return;
+    }
+
     const current = this.now;
     const next = reduce(current, parsed);
     if (next === current) return;
@@ -416,53 +510,72 @@ class Room {
       return;
     }
     this.broadcast(next);
-    this.scheduleAutoplay();
+    this.scheduleAutoplay("main");
+    // Deck edits reach screen 2; its position, Hold, and Auto stay its own.
+    if (!movesScreen(parsed)) await this.mirrorToAlt(parsed);
+  }
+
+  private async mirrorToAlt(message: ClientMessage): Promise<void> {
+    const current = this.altState;
+    const next = reduce(current, message);
+    if (next === current) return;
+    try {
+      await this.saveAlt(next);
+    } catch (error) {
+      console.error(`slides: could not save screen 2: ${error instanceof Error ? error.message : "unknown error"}`);
+      return;
+    }
+    this.broadcastAlt(next);
+    this.scheduleAutoplay("alt");
   }
 
   /**
-   * Autoplay lives here rather than in a browser tab: the room keeps moving when
-   * no screen is open, every screen shows the same slide, and a phone remote
-   * cannot start a second clock.
+   * Autoplay lives on the server rather than in a browser tab, so each screen
+   * keeps moving when no tab is open and has its own clock.
    */
-  private scheduleAutoplay(): void {
-    const state = this.state;
-    const visible = state ? visibleSlides(state.deck) : [];
-    const current = state ? visible[state.index] : undefined;
-    const seconds = current?.advanceSeconds ?? state?.deck.advanceSeconds ?? DEFAULT_ADVANCE_SECONDS;
-    const running = Boolean(state?.autoplay) && !state?.hold && visible.length > 1;
-    const key = running ? `${state?.index}:${current?.id ?? ""}:${seconds}:${visible.length}` : "off";
-    if (key === this.timerKey) return;
-    this.timerKey = key;
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
-    if (!running || !state) return;
-    this.timer = setTimeout(() => void this.tick(), seconds * 1000);
-    this.timer.unref();
+  private scheduleAutoplay(screen: Screen): void {
+    const state = this.getState(screen);
+    const visible = visibleSlides(state.deck);
+    const current = visible[state.index];
+    const seconds = current?.advanceSeconds ?? state.deck.advanceSeconds ?? DEFAULT_ADVANCE_SECONDS;
+    const running = state.autoplay && !state.hold && visible.length > 1;
+    const key = running ? `${state.index}:${current?.id ?? ""}:${seconds}:${visible.length}` : "off";
+    const slot = this.timers[screen];
+    if (key === slot.key) return;
+    slot.key = key;
+    if (slot.timer) clearTimeout(slot.timer);
+    slot.timer = null;
+    if (!running) return;
+    slot.timer = setTimeout(() => void this.tick(screen), seconds * 1000);
+    slot.timer.unref();
   }
 
-  private async tick(): Promise<void> {
-    this.timer = null;
-    const state = this.state;
-    if (!state || !state.autoplay || state.hold) {
-      this.timerKey = "off";
+  private async tick(screen: Screen): Promise<void> {
+    const slot = this.timers[screen];
+    slot.timer = null;
+    const state = this.getState(screen);
+    if (!state.autoplay || state.hold) {
+      slot.key = "off";
       return;
     }
     const visible = visibleSlides(state.deck);
     if (visible.length < 2) {
-      this.timerKey = "off";
+      slot.key = "off";
       return;
     }
     const current = Math.min(state.index, visible.length - 1);
     const next = reduce(state, { type: "index", index: (current + 1) % visible.length });
     if (next !== state) {
       try {
-        await this.save(next);
+        if (screen === "alt") await this.saveAlt(next);
+        else await this.save(next);
       } catch (error) {
         console.error(`slides: could not advance autoplay: ${error instanceof Error ? error.message : "unknown error"}`);
       }
-      this.broadcast(next);
+      if (screen === "alt") this.broadcastAlt(next);
+      else this.broadcast(next);
     }
-    this.scheduleAutoplay();
+    this.scheduleAutoplay(screen);
   }
 
   /** One-time copy of decks/media from an older appdata-only install. */
@@ -541,6 +654,44 @@ class Room {
     }
   }
 
+  /**
+   * Screen 2 always shows the live deck, but keeps its own slide and Hold across
+   * restarts. Its saved deck copy is replaced so both screens show the same slides.
+   */
+  private async loadAltState(main: RoomState): Promise<RoomState> {
+    try {
+      const stored = JSON.parse(await readFile(ALT_STATE_FILE, "utf8")) as Partial<RoomState>;
+      if (!stored || typeof stored !== "object" || !stored.deck || !Array.isArray(stored.deck.slides)) {
+        return screenState(main);
+      }
+      const alt: RoomState = {
+        fileId: main.fileId,
+        deck: structuredClone(main.deck),
+        index: 0,
+        hold: Boolean(stored.hold),
+        autoplay: Boolean(stored.autoplay),
+        heldDeck:
+          stored.hold && stored.heldDeck && Array.isArray(stored.heldDeck.slides)
+            ? stored.heldDeck
+            : null,
+        heldIndex: Number.isInteger(stored.heldIndex) ? (stored.heldIndex as number) : 0,
+        rev: typeof stored.rev === "number" ? stored.rev : main.rev,
+      };
+      if (stored.fileId === main.fileId) {
+        const savedIndex = Number.isInteger(stored.index) ? (stored.index as number) : 0;
+        const previous = visibleSlides(stored.deck)[savedIndex];
+        const index = previous
+          ? visibleSlides(main.deck).findIndex((slide) => slide.id === previous.id)
+          : -1;
+        alt.index = index === -1 ? clampIndex(main.deck, savedIndex) : index;
+      }
+      alt.heldIndex = clampIndex(alt.heldDeck ?? alt.deck, alt.heldIndex);
+      return alt;
+    } catch {
+      return screenState(main);
+    }
+  }
+
   private async loadState(): Promise<RoomState> {
     try {
       const stored = JSON.parse(await readFile(STATE_FILE, "utf8")) as Partial<RoomState>;
@@ -577,6 +728,11 @@ class Room {
     });
   }
 
+  private saveAlt(state: RoomState): Promise<void> {
+    this.alt = state;
+    return this.queue(() => writeAtomic(ALT_STATE_FILE, JSON.stringify(state)));
+  }
+
   private queue(task: () => Promise<void>): Promise<void> {
     const run = this.writes.then(task, task);
     this.writes = run.catch((error: Error) => {
@@ -588,6 +744,13 @@ class Room {
   private broadcast(state: RoomState): void {
     const payload = JSON.stringify({ type: "state", ...state });
     for (const socket of this.sockets) {
+      if (socket.readyState === WebSocket.OPEN) socket.send(payload);
+    }
+  }
+
+  private broadcastAlt(state: RoomState): void {
+    const payload = JSON.stringify({ type: "state", ...state });
+    for (const socket of this.altSockets) {
       if (socket.readyState === WebSocket.OPEN) socket.send(payload);
     }
   }
@@ -746,7 +909,8 @@ async function handleApi(
   }
 
   if (pathname === "/api/state" && req.method === "GET") {
-    sendJson(res, 200, room.getState());
+    const url = new URL(req.url ?? "/", "http://localhost");
+    sendJson(res, 200, room.getState(url.searchParams.get("screen") === "2" ? "alt" : "main"));
     return true;
   }
 
@@ -891,7 +1055,8 @@ server.on("upgrade", (req, socket, head) => {
     socket.destroy();
     return;
   }
-  sockets.handleUpgrade(req, socket, head, (ws) => room.attach(ws));
+  const screen = url.searchParams.get("screen") === "2" ? "alt" : "main";
+  sockets.handleUpgrade(req, socket, head, (ws) => room.attach(ws, screen));
 });
 
 const heartbeat = setInterval(() => room.keepAlive(), 30_000);

@@ -8,6 +8,8 @@ export const DEFAULT_ADVANCE_SECONDS = 8;
 export const MIN_ADVANCE_SECONDS = 1;
 export const MAX_ADVANCE_SECONDS = 600;
 export const MAX_MEDIA_BYTES = 20_000_000;
+/** Base page color when a slide has no art or solid fill. Keep in sync with .slide in styles.css. */
+export const SLIDE_BACKGROUND = "#141416";
 export type ImageFit = "cover" | "contain";
 export type ImageTint = "white" | "black";
 

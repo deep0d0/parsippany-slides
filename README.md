@@ -10,18 +10,36 @@ on a home server instead of Cloudflare.
 | Editor | `/` | Staff. Add, duplicate, and reorder slides; move and style text boxes; upload PPTX files and images; set timing; tag sponsorship slides; run Tidy up; manage the deck library. |
 | Lobby screen | `/play` | The ProPresenter browser (or a phone, which turns it into the desk remote). No chrome, just the slide. Auto and Hold live here too. |
 | Desk remote | `/remote` | Front desk. Previous, Next, jump list, and Hold. Same layout as a phone on `/play`. |
+| Second lobby screen | `/play2` | A second display. It shows the same deck as screen 1, but moves on its own. |
+| Second desk remote | `/remote2` | Front desk for screen 2. Same controls as `/remote`. |
 | Approvals | `/approvals` | AV. Review slide files sent to the Telegram bot, then accept or trash them. |
 
-Edits, slide changes, Hold, and Auto are pushed to every open page over one WebSocket, so
-the lobby updates while someone types.
+Edits are pushed to every open page over one WebSocket, so the lobby updates while someone
+types. Each screen keeps its own slide, Hold, and Auto.
 
 ## Autoplay
 
 Set **Deck default** seconds and an optional **Auto-advance** override for the selected slide in
-the editor's Slide panel. Turn **Auto** on from `/remote` or a phone on `/play`: the server
-advances the room through the visible slides and loops back to the first, so every open screen
-follows even when no lobby tab is open. Hold pauses it, and any manual Next/Previous restarts
-the timer for the slide you land on.
+the editor's Slide panel. Turn **Auto** on from a screen's remote (`/remote` or `/remote2`): the
+server advances that screen through the visible slides and loops back to the first, so it keeps
+moving even when no lobby tab is open. Hold pauses that screen, and any manual Next/Previous
+restarts its timer for the slide you land on.
+
+## Two screens
+
+The deck is shared, but each show is not. `/play` and `/remote` control screen 1. `/play2` and
+`/remote2` control screen 2. Each screen keeps its own slide, Hold, and Auto, so two rooms can
+show different slides from the same deck at the same time.
+
+Every edit reaches both screens: new slides, text, images, Hide/Enable, and reorder. Opening a
+different deck starts both screens at slide 1. Screen 2's position, Hold, and Auto are stored in
+`state-alt.json` in `DATA_DIR`.
+
+## Download slides
+
+**File → Download slides…** saves the deck as PNG images in one ZIP file. Choose **Download shown
+slides** to skip hidden slides, or **Download all slides** to include them. Images are 1920 × 1080
+and use the same artwork, text, crop, and color as the lobby screen.
 
 ## Deck library
 
@@ -171,8 +189,9 @@ does not delete the archive.
 
 No deck ships in the image. Import the original `.pptx` files, or copy an existing deck into
 `SLIDES_ARCHIVE_DIR/decks/` and choose it in the deck library. The old Cloudflare Worker has
-been retired; its source remains in `src/worker` for reference, but it is not deployed. Decks
-uploaded through that editor lived inside its Durable Object and are not exported automatically.
+been retired; its source remains in `src/worker` for reference, but it is not deployed. It has
+one room, so it does not support the second screen. Decks uploaded through that editor lived
+inside its Durable Object and are not exported automatically.
 
 ## Docker
 
@@ -229,6 +248,8 @@ Logs, start/stop, and the resource readout all work from the same page.
 - Editor: `http://tower:8080/` (or the array's IP)
 - Lobby screen for ProPresenter: `http://tower:8080/play`
 - Desk remote: `http://tower:8080/remote`
+- Second lobby screen: `http://tower:8080/play2`
+- Second desk remote: `http://tower:8080/remote2`
 
 If ProPresenter runs on another machine, use the server's LAN IP or hostname, not
 `localhost`.
