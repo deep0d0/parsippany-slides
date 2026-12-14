@@ -19,7 +19,6 @@
     "src/data",
     "server",
     "vite.config.ts",
-    "vite.server.config.ts",
-    "vite.cloudflare.config.ts"
+    "vite.server.config.ts"
   ]
 }

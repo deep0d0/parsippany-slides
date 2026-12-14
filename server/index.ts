@@ -1,8 +1,8 @@
 /**
- * Self-hosted replacement for the Cloudflare Worker + DeckRoom Durable Object.
+ * The app server.
  *
- * Serves the built client from ./dist, answers the same /api/* routes, and runs
- * the live room over a WebSocket. State lives in DATA_DIR:
+ * Serves the built client from ./dist, answers the /api/* routes, and runs the
+ * live room over a WebSocket. State lives in DATA_DIR:
  *
  *   state.json             the room the main lobby screen is watching
  *   state-alt.json         the second screen's own slide, Hold, and Auto

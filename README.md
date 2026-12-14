@@ -3,7 +3,7 @@
 A browser-based announcement deck for the lobby screen. Staff edit slides, the desk remote
 moves the show, and the screen follows along live. It is a React client plus a small Node
 server that keeps room state in appdata and the deck archive on a mounted share, so it runs
-on a home server instead of Cloudflare.
+as one Docker container on a home server.
 
 | Page | Address | Who uses it |
 |---|---|---|
@@ -185,14 +185,6 @@ cut leaves the previous copy intact. The archive is the canonical deck storage; 
 by copying that folder. Deleting `DATA_DIR` resets the room to the blank starter deck; it
 does not delete the archive.
 
-### Coming from Cloudflare
-
-No deck ships in the image. Import the original `.pptx` files, or copy an existing deck into
-`SLIDES_ARCHIVE_DIR/decks/` and choose it in the deck library. The old Cloudflare Worker has
-been retired; its source remains in `src/worker` for reference, but it is not deployed. It has
-one room, so it does not support the second screen. Decks uploaded through that editor lived
-inside its Durable Object and are not exported automatically.
-
 ## Docker
 
 ```sh
@@ -298,8 +290,8 @@ template so the container runs as root.
 
 ### Networking notes
 
-- The app has no login, exactly like the Cloudflare version. Keep it on the LAN, or put it
-  behind a reverse proxy with its own authentication before exposing it to the internet.
+- The app has no login. Keep it on the LAN, or put it behind a reverse proxy with its own
+  authentication before exposing it to the internet.
 - If you front it with a proxy (SWAG, Nginx Proxy Manager, Traefik), the proxy must pass
   WebSocket upgrades for `/api/room`, or live updates fall back to the 2-second poll.
 - Container port `8080` is the only port the app needs.

@@ -4,7 +4,6 @@ node_modules
 /data
 /appdata
 /.git
-/.wrangler
 /.freebuff
 .DS_Store
 *.log
