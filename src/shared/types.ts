@@ -32,6 +32,33 @@ export function isSafeFontFamily(value: unknown): value is string {
   return name.length > 0 && name.length <= 60 && /^[A-Za-z0-9][A-Za-z0-9 ._&()'-]*$/.test(name);
 }
 
+export const FONT_WEIGHT_OPTIONS = [
+  { value: 100, label: "Thin" },
+  { value: 200, label: "Extra Light" },
+  { value: 300, label: "Light" },
+  { value: 400, label: "Regular" },
+  { value: 500, label: "Medium" },
+  { value: 600, label: "Semi Bold" },
+  { value: 700, label: "Bold" },
+  { value: 800, label: "Extra Bold" },
+  { value: 900, label: "Black" },
+] as const;
+
+export function clampFontWeight(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.min(900, Math.max(100, Math.round(value)));
+}
+
+export function fontWeightLabel(value: number): string {
+  const weight = Math.round(value);
+  return FONT_WEIGHT_OPTIONS.find((option) => option.value === weight)?.label ?? String(weight);
+}
+
+/** CSS font-style keyword for italic text boxes. */
+export function fontStyleKeyword(italic: boolean | undefined): "italic" | "normal" {
+  return italic ? "italic" : "normal";
+}
+
 export type TextBox = {
   id: string;
   name: string;
@@ -46,6 +73,8 @@ export type TextBox = {
   align: TextAlign;
   anchor: TextAnchor;
   italic?: boolean;
+  /** 100–900 for variable fonts. Missing means 400. */
+  fontWeight?: number;
   padTop: number;
   padRight: number;
   padBottom: number;
@@ -88,6 +117,7 @@ export type BoxPatch = Partial<
     | "align"
     | "anchor"
     | "italic"
+    | "fontWeight"
     | "locked"
     | "positionLocked"
     | "fit"
@@ -166,9 +196,22 @@ export type UploadedFont = {
   file: string;
   format: "truetype" | "opentype" | "woff" | "woff2";
   style: "normal" | "italic";
+  /** Weight axis range of a variable font, when present. */
+  weightMin?: number;
+  weightMax?: number;
+  /** The font has an ital axis, so one file also covers italic text. */
+  italicAxis?: boolean;
   size: number;
   uploadedAt: number;
 };
+
+export function variableWeightRange(
+  font: Pick<UploadedFont, "weightMin" | "weightMax">,
+): [number, number] | null {
+  if (typeof font.weightMin !== "number" || typeof font.weightMax !== "number") return null;
+  if (!(font.weightMax > font.weightMin)) return null;
+  return [font.weightMin, font.weightMax];
+}
 
 export type FontLibrary = {
   builtIn: string[];

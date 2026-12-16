@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { visibleSlides } from "../shared/types";
+import { fontStyleKeyword, visibleSlides } from "../shared/types";
 import { useFonts } from "./fonts";
 import { PlayStage } from "./play-stage";
 import { ShowControls } from "./show-controls";
@@ -21,7 +21,7 @@ export function Play({ screen = 1 }: { screen?: 1 | 2 }) {
       slides.flatMap((slide) =>
         slide.boxes
           .filter((box) => box.kind !== "image")
-          .map((box) => `${box.italic ? "oblique" : "normal"}:${box.fontFamily}`),
+          .map((box) => `${fontStyleKeyword(box.italic)}:${box.fontWeight ?? 400}:${box.fontFamily}`),
       ),
     ),
   ]
@@ -46,15 +46,15 @@ export function Play({ screen = 1 }: { screen?: 1 | 2 }) {
     let cancel = false;
     const requests = fontKey
       ? fontKey.split("|").map((entry) => {
-          const at = entry.indexOf(":");
-          return { style: entry.slice(0, at), family: entry.slice(at + 1) };
+          const [style, weight, ...family] = entry.split(":");
+          return { style, weight, family: family.join(":") };
         })
       : [];
     const jobs = [
       document.fonts.load('16px "Visby CF Heavy"'),
       document.fonts.load('16px "Visby CF Extra Bold"'),
-      ...requests.map(({ style, family }) =>
-        document.fonts.load(`${style} 400 16px "${family}"`),
+      ...requests.map(({ style, weight, family }) =>
+        document.fonts.load(`${style} ${weight} 16px "${family}"`),
       ),
     ];
     void Promise.all([

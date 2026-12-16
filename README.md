@@ -53,9 +53,10 @@ archived or deleted, and an archived deck cannot be opened until it is restored.
 ## Slide templates
 
 **Templates** in the editor top bar opens `/templates`. **Import PowerPoint…** turns each slide in
-the file into a reusable slide style. There you can fix imported styles: move or resize objects,
-edit text, change fonts, colors, and backgrounds, add, duplicate, or remove styles, and press
-**Save template**.
+the file into a reusable slide style. Text takes its position, size, color, alignment, insets, and
+font from the slide, its layout placeholders, and the slide master, so inherited designs match
+PowerPoint. There you can fix imported styles: move or resize objects, edit text, change fonts,
+colors, and backgrounds, add, duplicate, or remove styles, and press **Save template**.
 
 **Make default** switches the template used by the editor's **New slide** menu. **New slide** opens
 a menu with **Blank slide** and the styles from the default template. Choosing a style adds a new
@@ -70,10 +71,14 @@ Template changes never alter saved decks.
 ## Fonts
 
 `/fonts` (also **File → Fonts…**) lists built-in and uploaded fonts and lets you upload `.ttf`,
-`.otf`, `.woff`, or `.woff2` files. Each family can have one normal and one italic file. Uploaded
-fonts load through `/api/fonts.css` on every page and in PNG downloads. Use the same family name as
-in PowerPoint so an imported template keeps that font. Fonts live in `SLIDES_ARCHIVE_DIR/fonts/`.
-Deleting a font does not change saved decks; slides that use it fall back to Arial.
+`.otf`, `.woff`, or `.woff2` files. Each family can have one normal and one italic file. Variable
+fonts keep their full weight range from the file, and fonts with an italic axis also cover italic
+text from one upload. When the selected font is variable, the format bar shows a **Font weight**
+list. PowerPoint names that include a weight, such as “Grift Extra Bold”, map to the uploaded
+variable family at that weight. Uploaded fonts load through `/api/fonts.css` on every page and in
+PNG downloads. Use the same family name as in PowerPoint so an imported template keeps that font.
+Fonts live in `SLIDES_ARCHIVE_DIR/fonts/`. Deleting a font does not change saved decks; slides that
+use it fall back to Arial.
 
 ## Slide archive
 

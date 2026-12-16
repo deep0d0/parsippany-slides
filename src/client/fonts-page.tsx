@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { FONT_FAMILIES, MAX_FONT_BYTES } from "../shared/types";
+import { FONT_FAMILIES, MAX_FONT_BYTES, variableWeightRange } from "../shared/types";
 import {
   deleteFontFile,
   familyFromFilename,
@@ -149,7 +149,8 @@ export function FontsPage() {
             </div>
             <p className="hint">
               Supports .ttf, .otf, .woff, and .woff2 files up to {MAX_FONT_BYTES / 1_000_000} MB.
-              Use one file per family and style.
+              Use one file per family and style. Variable fonts are detected automatically, and one
+              upload covers their full weight range.
             </p>
           </section>
 
@@ -164,21 +165,35 @@ export function FontsPage() {
               </p>
             ) : (
               <ul className="font-list">
-                {uploaded.map((font) => (
+                {uploaded.map((font) => {
+                  const range = variableWeightRange(font);
+                  const style = {
+                    fontFamily: `"${font.family}", Arial, sans-serif`,
+                    fontStyle: font.style,
+                  } as const;
+                  return (
                   <li key={font.id} className="font-row">
-                    <div
-                      className="font-preview"
-                      style={{
-                        fontFamily: `"${font.family}", Arial, sans-serif`,
-                        fontStyle: font.style === "italic" ? "oblique" : "normal",
-                      }}
-                    >
-                      The quick brown fox 123
-                    </div>
+                    {range ? (
+                      <div className="font-preview is-variable" style={style}>
+                        <span style={{ fontWeight: range[0] }}>Aa</span>
+                        <span style={{ fontWeight: Math.round((range[0] + range[1]) / 2) }}>Aa</span>
+                        <span style={{ fontWeight: range[1] }}>Aa</span>
+                        <span className="font-sample" style={{ fontWeight: 400 }}>
+                          The quick brown fox 123
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="font-preview" style={style}>
+                        The quick brown fox 123
+                      </div>
+                    )}
                     <div className="font-row-meta">
                       <strong>{font.family}</strong>
                       <span>
-                        {font.style} · .{font.file.split(".").pop()} · {formatSize(font.size)} ·{" "}
+                        {range
+                          ? `Variable ${range[0]}–${range[1]}${font.italicAxis ? " + italic" : ""} · ${font.style}`
+                          : font.style}{" "}
+                        · .{font.file.split(".").pop()} · {formatSize(font.size)} ·{" "}
                         {when(font.uploadedAt)}
                       </span>
                     </div>
@@ -210,7 +225,8 @@ export function FontsPage() {
                       )}
                     </div>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             )}
           </section>

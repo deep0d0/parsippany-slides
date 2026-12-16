@@ -1,5 +1,16 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { FONT_FAMILIES, SLIDE_POINTS, isImageBox, type BoxPatch, type ImageFit, type TextBox } from "../shared/types";
+import {
+  FONT_FAMILIES,
+  FONT_WEIGHT_OPTIONS,
+  SLIDE_POINTS,
+  fontWeightLabel,
+  isImageBox,
+  variableWeightRange,
+  type BoxPatch,
+  type ImageFit,
+  type TextBox,
+  type UploadedFont,
+} from "../shared/types";
 import type { AlignEdge, AlignTarget, DistributeAxis } from "./align";
 import type { FitMode } from "./fit-text";
 
@@ -17,6 +28,7 @@ export function FormatBar({
   onFit,
   onImageFit,
   fonts = FONT_FAMILIES,
+  uploadedFonts = [],
   newSlideControl,
 }: {
   box: TextBox | null;
@@ -30,6 +42,7 @@ export function FormatBar({
   onFit: (mode: FitMode) => void;
   onImageFit: (fit: ImageFit) => void;
   fonts?: readonly string[];
+  uploadedFonts?: readonly UploadedFont[];
   newSlideControl?: ReactNode;
 }) {
   const image = box ? isImageBox(box) : false;
@@ -41,6 +54,20 @@ export function FormatBar({
   const [alignTarget, setAlignTarget] = useState<AlignTarget>("slide");
   const canDistribute = alignTarget === "slide" ? selectionCount >= 2 : selectionCount >= 3;
   const fontOptions = text && !fonts.includes(text.fontFamily) ? [text.fontFamily, ...fonts] : fonts;
+  const selectedFamily = text?.fontFamily.toLowerCase() ?? "";
+  const selectedFace =
+    uploadedFonts.find(
+      (font) => font.style === "normal" && font.family.toLowerCase() === selectedFamily,
+    ) ?? uploadedFonts.find((font) => font.family.toLowerCase() === selectedFamily);
+  const weightRange = selectedFace ? variableWeightRange(selectedFace) : null;
+  const currentWeight = text?.fontWeight ?? 400;
+  const showWeight = Boolean(text && (weightRange || currentWeight !== 400));
+  const baseWeights = FONT_WEIGHT_OPTIONS.filter(
+    (option) => !weightRange || (option.value >= weightRange[0] && option.value <= weightRange[1]),
+  );
+  const weightOptions = baseWeights.some((option) => option.value === currentWeight)
+    ? baseWeights
+    : [...baseWeights, { value: currentWeight, label: `${fontWeightLabel(currentWeight)}` }];
 
   useEffect(() => {
     setSizeDraft(null);
@@ -70,7 +97,14 @@ export function FormatBar({
             aria-label="Font"
             disabled={!text || locked}
             value={text?.fontFamily ?? "Visby CF Extra Bold"}
-            onChange={(event) => onPatch({ fontFamily: event.target.value })}
+            onChange={(event) => {
+              const family = event.target.value;
+              const nextFace = uploadedFonts.find(
+                (font) => font.style === "normal" && font.family.toLowerCase() === family.toLowerCase(),
+              ) ?? uploadedFonts.find((font) => font.family.toLowerCase() === family.toLowerCase());
+              if (nextFace && variableWeightRange(nextFace)) onPatch({ fontFamily: family });
+              else onPatch({ fontFamily: family, fontWeight: 400 });
+            }}
           >
             {fontOptions.map((family) => (
               <option key={family} value={family}>
@@ -100,6 +134,23 @@ export function FormatBar({
             }}
           />
         </label>
+        {showWeight ? (
+          <label className="tool-field">
+            <span className="sr">Font weight</span>
+            <select
+              aria-label="Font weight"
+              disabled={!text || locked}
+              value={String(currentWeight)}
+              onChange={(event) => onPatch({ fontWeight: Number(event.target.value) })}
+            >
+              {weightOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label} ({option.value})
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         <button
           type="button"
           className={text?.italic ? "tool is-on" : "tool"}

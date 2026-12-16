@@ -2891,6 +2891,18 @@ body[data-view="play"] { cursor: none; background: #000; overflow: hidden; }
   text-overflow: ellipsis;
 }
 
+.font-preview.is-variable {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+}
+
+.font-preview.is-variable .font-sample {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .font-row-meta { display: grid; min-width: 0; gap: 3px; }
 .font-row-meta strong { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .font-row-meta span { color: var(--muted); font-size: 12px; }

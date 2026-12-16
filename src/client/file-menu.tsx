@@ -30,7 +30,7 @@ export function FileMenu({
   const [download, setDownload] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const { families } = useFonts();
+  const { library: fontLibrary } = useFonts();
 
   useEffect(() => {
     const onPointer = (event: PointerEvent) => {
@@ -52,7 +52,7 @@ export function FileMenu({
     setBusy("Reading PowerPoint");
     setError(null);
     try {
-      const imported = await importPptx(file, families);
+      const imported = await importPptx(file, fontLibrary);
       const tooLarge = imported.media.find((item) => item.bytes.byteLength > MAX_MEDIA_BYTES);
       if (tooLarge) {
         throw new Error(

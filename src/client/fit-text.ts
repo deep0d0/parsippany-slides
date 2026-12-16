@@ -1,4 +1,4 @@
-import type { BoxPatch, TextBox } from "../shared/types";
+import { fontStyleKeyword, type BoxPatch, type TextBox } from "../shared/types";
 
 export type FitMode = "width" | "text";
 
@@ -87,6 +87,7 @@ function clampSize(value: number, min: number): number {
 }
 
 async function measure(box: TextBox, fontSizePx: number, wrapWidth: number | null): Promise<Measured> {
+  const weight = box.fontWeight ?? 400;
   const probe = document.createElement("div");
   probe.style.cssText = [
     "position:fixed",
@@ -98,8 +99,8 @@ async function measure(box: TextBox, fontSizePx: number, wrapWidth: number | nul
     "margin:0",
     "border:0",
     "line-height:1.02",
-    "font-weight:400",
-    `font-style:${box.italic ? "oblique" : "normal"}`,
+    `font-weight:${weight}`,
+    `font-style:${fontStyleKeyword(box.italic)}`,
     `font-family:"${box.fontFamily}", Arial, sans-serif`,
     `font-size:${fontSizePx}px`,
     `white-space:${wrapWidth == null ? "pre" : "pre-wrap"}`,
@@ -109,11 +110,11 @@ async function measure(box: TextBox, fontSizePx: number, wrapWidth: number | nul
   ].join(";");
   probe.textContent = box.text;
   document.body.appendChild(probe);
-  await document.fonts.load(`${probe.style.fontStyle} 400 ${fontSizePx}px "${box.fontFamily}"`);
+  await document.fonts.load(`${probe.style.fontStyle} ${weight} ${fontSizePx}px "${box.fontFamily}"`);
   const range = document.createRange();
   range.selectNodeContents(probe);
   const rects = [...range.getClientRects()];
-  const canvas = canvasWidth(box, fontSizePx);
+  const canvas = canvasWidth(box, fontSizePx, weight);
   const width = Math.max(
     probe.scrollWidth,
     probe.getBoundingClientRect().width,
@@ -130,8 +131,8 @@ async function measure(box: TextBox, fontSizePx: number, wrapWidth: number | nul
 
 const measureContext = document.createElement("canvas").getContext("2d");
 
-function canvasWidth(box: TextBox, fontSizePx: number): number {
+function canvasWidth(box: TextBox, fontSizePx: number, weight: number): number {
   if (!measureContext) return 0;
-  measureContext.font = `${box.italic ? "oblique" : "normal"} 400 ${fontSizePx}px "${box.fontFamily}", Arial, sans-serif`;
+  measureContext.font = `${fontStyleKeyword(box.italic)} ${weight} ${fontSizePx}px "${box.fontFamily}", Arial, sans-serif`;
   return Math.max(0, ...box.text.split("\n").map((line) => measureContext.measureText(line).width));
 }

@@ -59,7 +59,7 @@ export function Editor() {
   const [telegramOpen, setTelegramOpen] = useState(false);
   const [designMode, setDesignMode] = useState<"apply" | "save" | null>(null);
   const [designToast, setDesignToast] = useState<string | null>(null);
-  const { families: fontFamilies } = useFonts();
+  const { families: fontFamilies, uploaded: uploadedFonts } = useFonts();
   const lineField = useRef<HTMLTextAreaElement>(null);
   const imagePickerRef = useRef<HTMLInputElement>(null);
   const attendancePickerRef = useRef<HTMLInputElement>(null);
@@ -565,6 +565,7 @@ export function Editor() {
         slidePoints={state.deck.slidePoints}
         selectionCount={selectedIds.length}
         fonts={fontFamilies}
+        uploadedFonts={uploadedFonts}
         newSlideControl={
           <NewSlideMenu
             fileId={state.fileId}

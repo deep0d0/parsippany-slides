@@ -5,6 +5,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
+import { brotliDecompressSync, inflateSync } from "node:zlib";
 import { sanitizeTemplateSlides } from "../src/shared/reduce";
 import {
   FONT_FAMILIES,
@@ -12,6 +13,7 @@ import {
   MAX_MEDIA_BYTES,
   SLIDE_POINTS,
   isSafeFontFamily,
+  variableWeightRange,
   type FontLibrary,
   type SlideTemplate,
   type TemplateLibrary,
@@ -83,6 +85,178 @@ function validFontBytes(extension: string, bytes: Uint8Array): boolean {
     );
   }
   return false;
+}
+
+/** Axes reported by a font's OpenType `fvar` table. */
+type FontAxes = { weightMin?: number; weightMax?: number; italicAxis?: boolean };
+
+function u16(data: Uint8Array, offset: number): number {
+  return (data[offset] << 8) | data[offset + 1];
+}
+
+function u32(data: Uint8Array, offset: number): number {
+  return ((data[offset] << 24) | (data[offset + 1] << 16) | (data[offset + 2] << 8) | data[offset + 3]) >>> 0;
+}
+
+function fixedToNumber(value: number): number {
+  return value / 65536;
+}
+
+function parseFvar(bytes: Uint8Array): FontAxes | null {
+  if (bytes.byteLength < 16) return null;
+  const axesOffset = u16(bytes, 4);
+  const axisCount = u16(bytes, 8);
+  const axisSize = u16(bytes, 10);
+  if (axisSize < 20 || axesOffset + axisCount * axisSize > bytes.byteLength) return null;
+  const axes: FontAxes = {};
+  for (let index = 0; index < axisCount; index += 1) {
+    const at = axesOffset + index * axisSize;
+    if (at + 20 > bytes.byteLength) break;
+    const tag = Buffer.from(bytes.subarray(at, at + 4)).toString("latin1");
+    const min = fixedToNumber(u32(bytes, at + 4) | 0);
+    const max = fixedToNumber(u32(bytes, at + 12) | 0);
+    if (tag === "wght" && max > min) {
+      axes.weightMin = Math.min(1000, Math.max(1, Math.round(min)));
+      axes.weightMax = Math.min(1000, Math.max(1, Math.round(max)));
+    }
+    if (tag === "ital" && max > min) axes.italicAxis = true;
+  }
+  return axes.weightMin !== undefined || axes.italicAxis ? axes : {};
+}
+
+function fvarFromSfnt(bytes: Uint8Array): Uint8Array | null {
+  if (bytes.byteLength < 12) return null;
+  const numTables = u16(bytes, 4);
+  for (let index = 0; index < numTables; index += 1) {
+    const at = 12 + index * 16;
+    if (at + 16 > bytes.byteLength) break;
+    const tag = Buffer.from(bytes.subarray(at, at + 4)).toString("latin1");
+    if (tag !== "fvar") continue;
+    const offset = u32(bytes, at + 8);
+    const length = u32(bytes, at + 12);
+    if (offset + length > bytes.byteLength || length < 16) return null;
+    return bytes.subarray(offset, offset + length);
+  }
+  return null;
+}
+
+function fvarFromWoff(bytes: Uint8Array): Uint8Array | null {
+  if (bytes.byteLength < 44) return null;
+  const numTables = u16(bytes, 12);
+  for (let index = 0; index < numTables; index += 1) {
+    const at = 44 + index * 20;
+    if (at + 20 > bytes.byteLength) break;
+    const tag = Buffer.from(bytes.subarray(at, at + 4)).toString("latin1");
+    if (tag !== "fvar") continue;
+    const offset = u32(bytes, at + 4);
+    const compLength = u32(bytes, at + 8);
+    const origLength = u32(bytes, at + 12);
+    if (offset + compLength > bytes.byteLength) return null;
+    const slice = bytes.subarray(offset, offset + compLength);
+    try {
+      if (compLength < origLength) {
+        const inflated = inflateSync(slice);
+        return inflated.byteLength >= 16 ? new Uint8Array(inflated) : null;
+      }
+    } catch {
+      return null;
+    }
+    return slice.byteLength >= 16 ? slice : null;
+  }
+  return null;
+}
+
+function readBase128(data: Uint8Array, start: number): { value: number; next: number } | null {
+  let value = 0;
+  let pos = start;
+  for (let index = 0; index < 5; index += 1) {
+    if (pos >= data.byteLength) return null;
+    const byte = data[pos];
+    pos += 1;
+    if (index === 0 && byte === 0x80) return null;
+    value = value * 128 + (byte & 0x7f);
+    if (value > 0xffffffff) return null;
+    if ((byte & 0x80) === 0) return { value, next: pos };
+  }
+  return null;
+}
+
+function fvarFromWoff2(bytes: Uint8Array): Uint8Array | null {
+  if (bytes.byteLength < 48) return null;
+  const numTables = u16(bytes, 12);
+  const totalCompressedSize = u32(bytes, 20);
+  let pos = 48;
+  let offset = 0;
+  let fvarOffset = -1;
+  let fvarLength = 0;
+  for (let index = 0; index < numTables; index += 1) {
+    if (pos >= bytes.byteLength) return null;
+    const flags = bytes[pos];
+    pos += 1;
+    const known = flags & 0x3f;
+    const version = flags >> 6;
+    let kind: "glyf" | "loca" | "fvar" | "other" = "other";
+    if (known === 63) {
+      if (pos + 4 > bytes.byteLength) return null;
+      const tag = Buffer.from(bytes.subarray(pos, pos + 4)).toString("latin1");
+      pos += 4;
+      if (tag === "glyf" || tag === "loca" || tag === "fvar") kind = tag;
+    } else if (known === 10) {
+      kind = "glyf";
+    } else if (known === 11) {
+      kind = "loca";
+    } else if (known === 47) {
+      kind = "fvar";
+    }
+    const origLength = readBase128(bytes, pos);
+    if (!origLength) return null;
+    pos = origLength.next;
+    const transformed =
+      kind === "glyf" || kind === "loca" ? version === 0 : version !== 0;
+    let storedLength = origLength.value;
+    if (transformed) {
+      const transformLength = readBase128(bytes, pos);
+      if (!transformLength) return null;
+      pos = transformLength.next;
+      storedLength = transformLength.value;
+    }
+    if (kind === "fvar" && !transformed) {
+      fvarOffset = offset;
+      fvarLength = origLength.value;
+    }
+    offset += storedLength;
+  }
+  if (fvarOffset < 0 || fvarLength < 16) return null;
+  if (pos + totalCompressedSize > bytes.byteLength) return null;
+  try {
+    const stream = brotliDecompressSync(bytes.subarray(pos, pos + totalCompressedSize));
+    if (fvarOffset + fvarLength > stream.byteLength) return null;
+    return new Uint8Array(stream.subarray(fvarOffset, fvarOffset + fvarLength));
+  } catch {
+    return null;
+  }
+}
+
+/** Read weight and italic axis ranges from a variable TTF, OTF, WOFF, or WOFF2 file. */
+export function parseFontAxes(extension: string, bytes: Uint8Array): FontAxes {
+  const head = Buffer.from(bytes.subarray(0, 4)).toString("latin1");
+  const fvar =
+    extension === "woff" && head === "wOFF"
+      ? fvarFromWoff(bytes)
+      : extension === "woff2" && head === "wOF2"
+        ? fvarFromWoff2(bytes)
+        : extension === "ttf" || extension === "otf"
+          ? fvarFromSfnt(bytes)
+          : null;
+  return (fvar && parseFvar(fvar)) || {};
+}
+
+function applyFontAxes(record: UploadedFont, axes: FontAxes): void {
+  if (axes.weightMin !== undefined && axes.weightMax !== undefined && axes.weightMax > axes.weightMin) {
+    record.weightMin = axes.weightMin;
+    record.weightMax = axes.weightMax;
+  }
+  if (axes.italicAxis) record.italicAxis = true;
 }
 
 async function writeAtomic(target: string, data: string | Uint8Array): Promise<void> {
@@ -373,6 +547,7 @@ export class DesignStore {
       size: bytes.byteLength,
       uploadedAt: Date.now(),
     };
+    applyFontAxes(record, parseFontAxes(extension, bytes));
     this.fonts.push(record);
     await this.persistFonts();
     return structuredClone(record);
@@ -402,18 +577,27 @@ export class DesignStore {
 
   fontCss(): string {
     const lines = ["/* Uploaded fonts. */"];
+    const block = (font: UploadedFont, style: string, weight: string) =>
+      [
+        "@font-face {",
+        `  font-family: "${font.family}";`,
+        `  src: url("/api/fonts/file/${font.file}") format("${font.format}");`,
+        `  font-style: ${style};`,
+        `  font-weight: ${weight};`,
+        "  font-display: swap;",
+        "}",
+      ].join("\n");
     for (const font of this.fonts) {
-      lines.push(
-        [
-          "@font-face {",
-          `  font-family: "${font.family}";`,
-          `  src: url("/api/fonts/file/${font.file}") format("${font.format}");`,
-          `  font-style: ${font.style === "italic" ? "oblique" : "normal"};`,
-          "  font-weight: 400;",
-          "  font-display: swap;",
-          "}",
-        ].join("\n"),
-      );
+      const range = variableWeightRange(font);
+      const weight = range ? `${range[0]} ${range[1]}` : "400";
+      lines.push(block(font, font.style, weight));
+      if (range && font.italicAxis && font.style === "normal") {
+        const hasItalicFile = this.fonts.some(
+          (other) =>
+            other.style === "italic" && other.family.toLowerCase() === font.family.toLowerCase(),
+        );
+        if (!hasItalicFile) lines.push(block(font, "italic", weight));
+      }
     }
     return `${lines.join("\n")}\n`;
   }
@@ -474,7 +658,8 @@ export class DesignStore {
         }
         const info = await stat(join(this.fontsDir, font.file)).catch(() => null);
         if (!info?.isFile()) continue;
-        this.fonts.push({
+        const bytes = await readFile(join(this.fontsDir, font.file)).catch(() => null);
+        const record: UploadedFont = {
           id: font.id,
           family: font.family.trim(),
           file: font.file,
@@ -482,7 +667,11 @@ export class DesignStore {
           style: font.style,
           size: info.size,
           uploadedAt: typeof font.uploadedAt === "number" ? font.uploadedAt : Date.now(),
-        });
+        };
+        if (bytes) {
+          applyFontAxes(record, parseFontAxes(extname(font.file).slice(1).toLowerCase(), bytes));
+        }
+        this.fonts.push(record);
       }
     } catch {
       // No uploaded fonts yet.

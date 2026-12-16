@@ -3,6 +3,7 @@ import {
   MAX_ADVANCE_SECONDS,
   MIN_ADVANCE_SECONDS,
   SLIDE_POINTS,
+  clampFontWeight,
   clampIndex,
   isMediaUrl,
   isSafeFontFamily,
@@ -86,6 +87,9 @@ function sanitizeBox(box: TextBox): TextBox | null {
     padBottom: clampUnit(box.padBottom ?? 0, 0, 0.2),
     padLeft: clampUnit(box.padLeft ?? 0, 0, 0.2),
   };
+  const weight = clampFontWeight(box.fontWeight);
+  if (weight !== null && weight !== 400) cleaned.fontWeight = weight;
+  else delete cleaned.fontWeight;
   if (box.locked === true) {
     cleaned.locked = true;
     delete cleaned.positionLocked;
@@ -167,6 +171,11 @@ export function applyBoxPatch(box: TextBox, patch: BoxPatch) {
   if (patch.align === "left" || patch.align === "center" || patch.align === "right") box.align = patch.align;
   if (patch.anchor === "start" || patch.anchor === "center" || patch.anchor === "end") box.anchor = patch.anchor;
   if (typeof patch.italic === "boolean") box.italic = patch.italic;
+  const weight = clampFontWeight(patch.fontWeight);
+  if (weight !== null) {
+    if (weight === 400) delete box.fontWeight;
+    else box.fontWeight = weight;
+  }
   if (typeof patch.locked === "boolean") {
     box.locked = patch.locked;
     if (patch.locked) delete box.positionLocked;

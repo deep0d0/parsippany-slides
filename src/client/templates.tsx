@@ -77,7 +77,7 @@ function when(value: number): string {
 }
 
 export function TemplatesPage() {
-  const { families } = useFonts();
+  const { families, uploaded: uploadedFonts, library: fontLibrary } = useFonts();
   const [data, setData] = useState<TemplateLibrary | null>(null);
   const [loading, setLoading] = useState(true);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
@@ -426,7 +426,7 @@ export function TemplatesPage() {
     setError("");
     setNotice("");
     try {
-      const imported = await importPptx(file, families);
+      const imported = await importPptx(file, fontLibrary);
       const tooLarge = imported.media.find((item) => item.bytes.byteLength > MAX_MEDIA_BYTES);
       if (tooLarge) {
         throw new Error(
@@ -913,6 +913,7 @@ export function TemplatesPage() {
                 slidePoints={draft.slidePoints ?? SLIDE_POINTS}
                 selectionCount={selectedIds.length}
                 fonts={families}
+                uploadedFonts={uploadedFonts}
                 newSlideControl={null}
                 onAddBox={addText}
                 onAddImage={() => imagePickerRef.current?.click()}

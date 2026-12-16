@@ -1,6 +1,15 @@
 import JSZip from "jszip";
 import type { PptxRenderer } from "pptx-browser";
-import { FONT_FAMILIES, type Slide, type TextAlign, type TextAnchor, type TextBox } from "../shared/types";
+import {
+  FONT_FAMILIES,
+  variableWeightRange,
+  type FontLibrary,
+  type Slide,
+  type TextAlign,
+  type TextAnchor,
+  type TextBox,
+  type UploadedFont,
+} from "../shared/types";
 import { imageBox } from "./ids";
 import { svgAspect } from "./media";
 
@@ -46,6 +55,29 @@ export type ImportedPptx = {
 
 type Theme = { colors: Record<string, string>; majorFont?: string; minorFont?: string };
 type Background = { color: string | null; image: string | null };
+type PlaceholderInfo = { type: string; idx?: string; node: Element };
+type PartInfo = {
+  placeholders: PlaceholderInfo[];
+};
+type MasterInfo = PartInfo & { txStyles: Element | null };
+type Hierarchy = { layout: PartInfo | null; master: MasterInfo | null };
+type HierarchyCache = {
+  layouts: Map<string, PartInfo | null>;
+  masters: Map<string, MasterInfo | null>;
+};
+type TextContext = {
+  slide: number;
+  slidePoints: number;
+  sw: number;
+  sh: number;
+  clrMap: Record<string, string>;
+  theme: Theme;
+  fonts: FontLibrary;
+  defaultTextStyle: Element | null;
+  layoutPh?: PlaceholderInfo;
+  masterPh?: PlaceholderInfo;
+  masterTxStyles: Element | null;
+};
 
 type StoredPicture = {
   name: string;
@@ -64,10 +96,11 @@ type StoredPicture = {
 
 export async function importPptx(
   file: File,
-  knownFonts: readonly string[] = FONT_FAMILIES,
+  fonts: FontLibrary = { builtIn: [...FONT_FAMILIES], uploaded: [] },
 ): Promise<ImportedPptx> {
   const zip = await JSZip.loadAsync(file);
   const presentation = parse(await read(zip, "ppt/presentation.xml"));
+  const defaultTextStyle = first(presentation, P, "defaultTextStyle") ?? null;
   const size = first(presentation, P, "sldSz");
   if (!size) throw new Error("This PowerPoint file has no slide size.");
   const sw = num(size, "cx");
@@ -82,6 +115,7 @@ export async function importPptx(
   const media: PptxMedia[] = [];
   const used = new Set<string>();
   const backgroundCache = new Map<string, string>();
+  const hierarchyCache: HierarchyCache = { layouts: new Map(), masters: new Map() };
   const unsupported = new Set<number>();
   const slides: Slide[] = [];
 
@@ -89,6 +123,7 @@ export async function importPptx(
     const path = order[index];
     const root = parse(await read(zip, path)).documentElement;
     const rels = await relationships(zip, relsPath(path));
+    const hierarchy = await hierarchyOf(zip, path, hierarchyCache);
     const tree = first(root, P, "spTree");
     const backgroundInfo = await slideBackground(
       zip,
@@ -109,7 +144,24 @@ export async function importPptx(
       for (const child of [...tree.children]) {
         const tag = child.localName;
         if (tag === "extLst" || tag === "nvGrpSpPr" || tag === "grpSpPr") continue;
-        const frame = transform(child, sw, sh);
+        const ph = placeholderOf(child);
+        const layoutPh =
+          ph && hierarchy.layout
+            ? matchPlaceholder(hierarchy.layout.placeholders, ph.type, ph.idx)
+            : undefined;
+        const masterPh =
+          ph && hierarchy.master
+            ? matchPlaceholder(
+                hierarchy.master.placeholders,
+                layoutPh?.type ?? ph.type,
+                layoutPh?.idx ?? ph.idx,
+              )
+            : undefined;
+        let frame = transform(child, sw, sh);
+        if (!frame && ph) {
+          if (layoutPh) frame = transform(layoutPh.node, sw, sh);
+          if (!frame && masterPh) frame = transform(masterPh.node, sw, sh);
+        }
         if (!frame) {
           needsRaster = true;
           continue;
@@ -160,7 +212,19 @@ export async function importPptx(
             continue;
           }
           if (textShapeUnsupported(child)) needsRaster = true;
-          const box = textBox(child, frame, index + 1, slidePoints, sw, sh, clrMap, theme, knownFonts);
+          const box = textBox(child, frame, {
+            slide: index + 1,
+            slidePoints,
+            sw,
+            sh,
+            clrMap,
+            theme,
+            fonts,
+            defaultTextStyle,
+            layoutPh,
+            masterPh,
+            masterTxStyles: hierarchy.master?.txStyles ?? null,
+          });
           if (box) boxes.push(box);
         } else {
           needsRaster = true;
@@ -361,10 +425,17 @@ function themeColor(name: string, clrMap: Record<string, string>, theme: Theme):
 
 function colorNode(parent: Element, clrMap: Record<string, string>, theme: Theme): string | null {
   for (const child of [...parent.children]) {
-    if (child.localName === "srgbClr") return hexColor(child.getAttribute("val"));
-    if (child.localName === "sysClr") return hexColor(child.getAttribute("lastClr"));
+    if (child.localName === "srgbClr") {
+      return applyColorTransforms(hexColor(child.getAttribute("val")), child);
+    }
+    if (child.localName === "sysClr") {
+      return applyColorTransforms(hexColor(child.getAttribute("lastClr")), child);
+    }
     if (child.localName === "schemeClr") {
-      return themeColor(child.getAttribute("val") ?? "", clrMap, theme);
+      return applyColorTransforms(
+        themeColor(child.getAttribute("val") ?? "", clrMap, theme),
+        child,
+      );
     }
   }
   return null;
@@ -372,10 +443,87 @@ function colorNode(parent: Element, clrMap: Record<string, string>, theme: Theme
 
 function rawColor(node: Element): string | null {
   for (const child of [...node.children]) {
-    if (child.localName === "srgbClr") return hexColor(child.getAttribute("val"));
-    if (child.localName === "sysClr") return hexColor(child.getAttribute("lastClr"));
+    if (child.localName === "srgbClr") {
+      return applyColorTransforms(hexColor(child.getAttribute("val")), child);
+    }
+    if (child.localName === "sysClr") {
+      return applyColorTransforms(hexColor(child.getAttribute("lastClr")), child);
+    }
   }
   return null;
+}
+
+function applyColorTransforms(hex: string | null, node: Element): string | null {
+  if (!hex) return null;
+  let r = parseInt(hex.slice(1, 3), 16) / 255;
+  let g = parseInt(hex.slice(3, 5), 16) / 255;
+  let b = parseInt(hex.slice(5, 7), 16) / 255;
+  let hsl: [number, number, number] | null = null;
+  const clamp = (value: number) => Math.min(1, Math.max(0, value));
+  for (const child of [...node.children]) {
+    const raw = Number(child.getAttribute("val") ?? NaN);
+    if (!Number.isFinite(raw)) continue;
+    const amount = raw / 100000;
+    if (child.localName === "tint") {
+      r = r * amount + (1 - amount);
+      g = g * amount + (1 - amount);
+      b = b * amount + (1 - amount);
+      hsl = null;
+    } else if (child.localName === "shade") {
+      r *= amount;
+      g *= amount;
+      b *= amount;
+      hsl = null;
+    } else if (
+      child.localName === "lumMod" ||
+      child.localName === "lumOff" ||
+      child.localName === "satMod" ||
+      child.localName === "satOff"
+    ) {
+      if (!hsl) hsl = rgbToHsl(r, g, b);
+      if (child.localName === "lumMod") hsl[2] = clamp(hsl[2] * amount);
+      else if (child.localName === "lumOff") hsl[2] = clamp(hsl[2] + amount);
+      else if (child.localName === "satMod") hsl[1] = clamp(hsl[1] * amount);
+      else hsl[1] = clamp(hsl[1] + amount);
+      [r, g, b] = hslToRgb(hsl[0], hsl[1], hsl[2]);
+    }
+  }
+  const byte = (value: number) =>
+    Math.max(0, Math.min(255, Math.round(value * 255)))
+      .toString(16)
+      .padStart(2, "0")
+      .toUpperCase();
+  return `#${byte(r)}${byte(g)}${byte(b)}`;
+}
+
+function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+  else if (max === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  return [h / 6, s, l];
+}
+
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  if (s === 0) return [l, l, l];
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  const channel = (t: number) => {
+    let value = t;
+    if (value < 0) value += 1;
+    if (value > 1) value -= 1;
+    if (value < 1 / 6) return p + (q - p) * 6 * value;
+    if (value < 1 / 2) return q;
+    if (value < 2 / 3) return p + (q - p) * (2 / 3 - value) * 6;
+    return p;
+  };
+  return [channel(h + 1 / 3), channel(h), channel(h - 1 / 3)];
 }
 
 function hexColor(value: string | null): string | null {
@@ -463,52 +611,369 @@ function pictureBox(stored: StoredPicture, frame: Pick<TextBox, "x" | "y" | "w" 
 function textBox(
   node: Element,
   frame: Pick<TextBox, "x" | "y" | "w" | "h">,
-  slide: number,
-  slidePoints: number,
-  sw: number,
-  sh: number,
-  clrMap: Record<string, string>,
-  theme: Theme,
-  knownFonts: readonly string[],
+  context: TextContext,
 ): TextBox | null {
-  const body = first(node, P, "txBody");
+  const body = directChild(node, P, "txBody");
   if (!body) return null;
-  const rpr = first(node, A, "rPr");
-  const latin = rpr ? first(rpr, A, "latin") : undefined;
-  const rawTypeface = latin?.getAttribute("typeface")?.trim() ?? "";
-  const themeFont = /^\+(mj|mn)-(?:lt|ea|cs)$/i.exec(rawTypeface);
-  const typeface = themeFont
-    ? themeFont[1].toLowerCase() === "mj"
-      ? theme.majorFont ?? ""
-      : theme.minorFont ?? ""
-    : rawTypeface;
-  const fontFamily =
-    knownFonts.find((family) => family.toLowerCase() === typeface.toLowerCase()) ??
-    "Visby CF Extra Bold";
-  const sz = rpr?.getAttribute("sz");
-  const fontSize = (sz ? Number(sz) / 100 : 72) / slidePoints;
-  const ppr = first(node, A, "pPr");
-  const align = ({ ctr: "center", r: "right", just: "center" }[ppr?.getAttribute("algn") ?? "ctr"] ?? "left") as TextAlign;
-  const bodyPr = first(node, A, "bodyPr");
-  const anchor = ({ ctr: "center", b: "end" }[bodyPr?.getAttribute("anchor") ?? "t"] ?? "start") as TextAnchor;
-  const cnv = first(node, P, "cNvPr");
+  const { layoutPh, masterPh, masterTxStyles, defaultTextStyle, theme, clrMap, slidePoints } = context;
+  const slidePh = placeholderOf(node);
+  const paragraphs = [...node.getElementsByTagNameNS(A, "p")];
+  const firstPara = paragraphs[0];
+  const paraPpr = firstPara ? directChild(firstPara, A, "pPr") : undefined;
+  const level = Math.min(9, Math.max(1, Number(paraPpr?.getAttribute("lvl") ?? 0) + 1));
+  const firstRun = firstPara
+    ? [...firstPara.children].find((child) => child.localName === "r" || child.localName === "fld")
+    : undefined;
+  const runRpr = firstRun ? directChild(firstRun, A, "rPr") : undefined;
+
+  // Highest priority first. Each property takes its first defined value in these lists.
+  const rprChain: Element[] = [];
+  const pprChain: Element[] = [];
+  if (paraPpr) pprChain.push(paraPpr);
+  if (runRpr) rprChain.push(runRpr);
+  if (paraPpr) {
+    const def = directChild(paraPpr, A, "defRPr");
+    if (def) rprChain.push(def);
+  }
+  const addStyle = (styleRoot: Element | null | undefined) => {
+    if (!styleRoot) return;
+    const ppr = first(styleRoot, A, `lvl${level}pPr`);
+    if (!ppr) return;
+    pprChain.push(ppr);
+    const def = directChild(ppr, A, "defRPr");
+    if (def) rprChain.push(def);
+  };
+  const txBodyOf = (part: PlaceholderInfo | undefined) =>
+    part ? directChild(part.node, P, "txBody") : undefined;
+  const bodyPrOf = (part: PlaceholderInfo | undefined) => {
+    const tx = txBodyOf(part);
+    return tx ? directChild(tx, A, "bodyPr") : undefined;
+  };
+  addStyle(directChild(body, A, "lstStyle"));
+  addStyle(directChild(txBodyOf(layoutPh), A, "lstStyle"));
+  addStyle(directChild(txBodyOf(masterPh), A, "lstStyle"));
+  const effectivePh = layoutPh ?? slidePh;
+  if (effectivePh && masterTxStyles) {
+    const groupName = titlePlaceholder(effectivePh.type)
+      ? "titleStyle"
+      : bodyPlaceholder(effectivePh.type)
+        ? "bodyStyle"
+        : "otherStyle";
+    addStyle(directChild(masterTxStyles, P, groupName));
+  }
+  addStyle(defaultTextStyle);
+
+  const rawTypeface = typefaceIn(rprChain, theme);
+  const bold = flagIn(rprChain, "b");
+  const italic = flagIn(rprChain, "i");
+  const resolvedFont = resolvePptxFont(rawTypeface, context.fonts, bold);
+  const sizeAttr = attrIn(rprChain, "sz");
+  const parsedSize = sizeAttr === undefined ? NaN : Number(sizeAttr);
+  const sizePoints = Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize / 100 : 18;
+  const fontSize = sizePoints / slidePoints;
+
+  let color = "";
+  for (const props of rprChain) {
+    const fill = directChild(props, A, "solidFill");
+    if (!fill) continue;
+    const found = colorNode(fill, clrMap, theme);
+    if (found) {
+      color = found;
+      break;
+    }
+  }
+  if (!color) color = themeColor("tx1", clrMap, theme) || "#FFFFFF";
+
+  const algn = attrIn(pprChain, "algn");
+  const align: TextAlign = algn === "ctr" ? "center" : algn === "r" ? "right" : "left";
+  const bodyAttrs = bodyPrAttributes(
+    directChild(body, A, "bodyPr"),
+    bodyPrOf(layoutPh),
+    bodyPrOf(masterPh),
+  );
+  const anchorAttr = bodyAttrs.anchor ?? "t";
+  const anchor: TextAnchor = anchorAttr === "ctr" ? "center" : anchorAttr === "b" ? "end" : "start";
+  const insetValue = (name: string, fallback: number) => {
+    const raw = bodyAttrs[name];
+    const value = raw === undefined ? NaN : Number(raw);
+    return Number.isFinite(value) ? value : fallback;
+  };
+  const cnv =
+    directChild(directChild(node, P, "nvSpPr"), P, "cNvPr") ?? first(node, P, "cNvPr");
   const rawId = cnv?.getAttribute("id") || String(Math.round(frame.y * 1000));
-  return {
-    id: `s${slide}-${rawId}`.replace(/[^\w-]/g, "").slice(0, 40),
+  const box: TextBox = {
+    id: `s${context.slide}-${rawId}`.replace(/[^\w-]/g, "").slice(0, 40),
     name: (cnv?.getAttribute("name") || "Text").slice(0, 80),
     ...frame,
     text: textOf(node).slice(0, 800),
-    fontFamily,
+    fontFamily: resolvedFont.fontFamily,
     fontSize: Number(fontSize.toFixed(5)),
-    color: colorOf(rpr, clrMap, theme) || themeColor("tx1", clrMap, theme) || "#FFFFFF",
+    color,
     align,
     anchor,
-    italic: rpr?.getAttribute("i") === "1",
-    padTop: inset(bodyPr, "tIns", sh),
-    padRight: inset(bodyPr, "rIns", sw),
-    padBottom: inset(bodyPr, "bIns", sh),
-    padLeft: inset(bodyPr, "lIns", sw),
+    italic,
+    padTop: round(insetValue("tIns", 45720) / context.sh),
+    padRight: round(insetValue("rIns", 91440) / context.sw),
+    padBottom: round(insetValue("bIns", 45720) / context.sh),
+    padLeft: round(insetValue("lIns", 91440) / context.sw),
   };
+  if (resolvedFont.fontWeight !== undefined) box.fontWeight = resolvedFont.fontWeight;
+  return box;
+}
+
+type ResolvedFont = { fontFamily: string; fontWeight?: number };
+
+function directChild(
+  parent: Element | null | undefined,
+  ns: string,
+  local: string,
+): Element | undefined {
+  if (!parent) return undefined;
+  for (const child of [...parent.children]) {
+    if (child.localName === local && (!ns || child.namespaceURI === ns)) return child;
+  }
+  return undefined;
+}
+
+function placeholderOf(node: Element): { type: string; idx?: string } | null {
+  if (node.localName !== "sp" && node.localName !== "pic") return null;
+  const nv = directChild(node, P, "nvSpPr") ?? directChild(node, P, "nvPicPr");
+  const nvPr = directChild(nv, P, "nvPr");
+  const ph = directChild(nvPr, P, "ph");
+  if (!ph) return null;
+  const type = ph.getAttribute("type")?.trim() || "obj";
+  const idx = ph.getAttribute("idx")?.trim();
+  return idx ? { type, idx } : { type };
+}
+
+function placeholdersOf(root: Element): PlaceholderInfo[] {
+  const tree = first(root, P, "spTree");
+  const out: PlaceholderInfo[] = [];
+  if (!tree) return out;
+  for (const child of [...tree.children]) {
+    const ph = placeholderOf(child);
+    if (ph) out.push({ ...ph, node: child });
+  }
+  return out;
+}
+
+function samePlaceholderType(a: string, b: string): boolean {
+  if (a === b) return true;
+  const titles = new Set(["title", "ctrTitle"]);
+  return titles.has(a) && titles.has(b);
+}
+
+function matchPlaceholder(
+  list: PlaceholderInfo[],
+  type: string,
+  idx: string | undefined,
+): PlaceholderInfo | undefined {
+  if (idx !== undefined) {
+    const byIdx = list.find((item) => item.idx === idx);
+    if (byIdx) return byIdx;
+  }
+  const byType = list.find((item) => samePlaceholderType(item.type, type));
+  if (byType) return byType;
+  return undefined;
+}
+
+async function hierarchyOf(
+  zip: JSZip,
+  slidePath: string,
+  cache: HierarchyCache,
+): Promise<Hierarchy> {
+  const layoutPath = await relatedPath(zip, slidePath, "/slideLayout");
+  if (!layoutPath) return { layout: null, master: null };
+  let layout = cache.layouts.get(layoutPath);
+  if (layout === undefined) {
+    const file = zip.file(layoutPath);
+    if (!file) {
+      cache.layouts.set(layoutPath, null);
+      layout = null;
+    } else {
+      const root = parse(await file.async("string")).documentElement;
+      layout = { placeholders: placeholdersOf(root) };
+      cache.layouts.set(layoutPath, layout);
+    }
+  }
+  if (!layout) return { layout: null, master: null };
+  const masterPath = await relatedPath(zip, layoutPath, "/slideMaster");
+  if (!masterPath) return { layout, master: null };
+  let master = cache.masters.get(masterPath);
+  if (master === undefined) {
+    const file = zip.file(masterPath);
+    if (!file) {
+      cache.masters.set(masterPath, null);
+      master = null;
+    } else {
+      const root = parse(await file.async("string")).documentElement;
+      master = {
+        placeholders: placeholdersOf(root),
+        txStyles: first(root, P, "txStyles") ?? null,
+      };
+      cache.masters.set(masterPath, master);
+    }
+  }
+  return { layout, master };
+}
+
+function titlePlaceholder(type: string): boolean {
+  return type === "title" || type === "ctrTitle";
+}
+
+function bodyPlaceholder(type: string): boolean {
+  return (
+    type === "body" ||
+    type === "subTitle" ||
+    type === "obj" ||
+    type === "chart" ||
+    type === "tbl" ||
+    type === "pic" ||
+    type === "media" ||
+    type === "dgm"
+  );
+}
+
+function attrIn(chain: Element[], name: string): string | undefined {
+  for (const node of chain) {
+    if (!node.hasAttribute(name)) continue;
+    return node.getAttribute(name) ?? "";
+  }
+  return undefined;
+}
+
+function flagIn(chain: Element[], name: string): boolean {
+  const value = attrIn(chain, name);
+  if (value === undefined) return false;
+  const lower = value.toLowerCase();
+  return lower === "1" || lower === "true" || lower === "on";
+}
+
+function typefaceIn(chain: Element[], theme: Theme): string {
+  for (const props of chain) {
+    const latin = directChild(props, A, "latin");
+    const raw = latin?.getAttribute("typeface")?.trim() ?? "";
+    if (!raw) continue;
+    const themeMatch = /^\+((?:mj|mn))-(?:lt|ea|cs)$/i.exec(raw);
+    if (!themeMatch) return raw;
+    const face = themeMatch[1].toLowerCase() === "mj" ? theme.majorFont : theme.minorFont;
+    if (face) return face;
+  }
+  return theme.minorFont ?? "";
+}
+
+function bodyPrAttributes(
+  own: Element | undefined,
+  layout: Element | undefined,
+  master: Element | undefined,
+): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  for (const node of [master, layout, own]) {
+    if (!node) continue;
+    for (const attr of [...node.attributes]) attrs[attr.name] = attr.value;
+  }
+  return attrs;
+}
+
+function weightFromWord(word: string): number | null {
+  const key = word.toLowerCase().replace(/[\s_-]+/g, "");
+  const weights: Record<string, number> = {
+    hairline: 100,
+    thin: 100,
+    extralight: 200,
+    ultralight: 200,
+    light: 300,
+    regular: 400,
+    normal: 400,
+    book: 400,
+    medium: 500,
+    semibold: 600,
+    demibold: 600,
+    bold: 700,
+    extrabold: 800,
+    ultrabold: 800,
+    black: 900,
+    heavy: 900,
+    extrablack: 900,
+  };
+  return weights[key] ?? null;
+}
+
+function splitWeightSuffix(name: string): { base: string; weight: number } | null {
+  const trimmed = name.trim();
+  if (!trimmed) return null;
+  const match = /^(.*?)[\s_-]+([A-Za-z][A-Za-z\s]*)$/.exec(trimmed);
+  if (!match) return null;
+  const weight = weightFromWord(match[2]);
+  if (weight === null) return null;
+  const base = match[1].trim();
+  if (!base) return null;
+  return { base, weight };
+}
+
+function stripVariableSuffix(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/(?:[\s_-]+(?:variable(?:\s+font)?|vf))+$/i, "")
+    .trim();
+}
+
+function familyAliases(font: UploadedFont): string[] {
+  const names = new Set<string>([font.family]);
+  if (variableWeightRange(font)) {
+    let current = font.family.trim();
+    while (current) {
+      const next = current.replace(/[\s_-]+(?:variable(?:\s+font)?|vf)$/i, "").trim();
+      if (!next || next === current) break;
+      names.add(next);
+      current = next;
+    }
+    const stripped = stripVariableSuffix(font.family);
+    if (stripped) names.add(stripped);
+  }
+  return [...names];
+}
+
+function resolvePptxFont(typeface: string, library: FontLibrary, bold: boolean): ResolvedFont {
+  const wanted = typeface.trim();
+  if (!wanted) return { fontFamily: "Visby CF Extra Bold" };
+  const lower = wanted.toLowerCase();
+  const suffix = splitWeightSuffix(wanted);
+  const builtIn = library.builtIn.find((family) => family.toLowerCase() === lower);
+  if (builtIn) return { fontFamily: builtIn };
+  const exact =
+    library.uploaded.find(
+      (font) => font.style === "normal" && font.family.toLowerCase() === lower,
+    ) ?? library.uploaded.find((font) => font.family.toLowerCase() === lower);
+  if (exact) {
+    const range = variableWeightRange(exact);
+    if (!range) return { fontFamily: exact.family };
+    const requested = suffix?.weight ?? (bold ? 700 : 400);
+    const weight = Math.min(range[1], Math.max(range[0], requested));
+    const resolved: ResolvedFont = { fontFamily: exact.family };
+    if (weight !== 400) resolved.fontWeight = weight;
+    return resolved;
+  }
+  // A variable font also supplies PowerPoint's named weights:
+  // "Grift Extra Bold" -> family "Grift" at weight 800.
+  const wantedKey = stripVariableSuffix(wanted);
+  for (const font of library.uploaded) {
+    const range = variableWeightRange(font);
+    if (!range) continue;
+    const aliases = familyAliases(font).map((name) => name.toLowerCase());
+    let weight: number | null = null;
+    if (suffix && aliases.includes(stripVariableSuffix(suffix.base))) weight = suffix.weight;
+    else if (aliases.includes(lower) || (wantedKey && aliases.includes(wantedKey))) {
+      weight = bold ? 700 : 400;
+    }
+    if (weight === null) continue;
+    if (weight < range[0] - 50 || weight > range[1] + 50) continue;
+    const clamped = Math.min(range[1], Math.max(range[0], weight));
+    const resolved: ResolvedFont = { fontFamily: font.family };
+    if (clamped !== 400) resolved.fontWeight = clamped;
+    return resolved;
+  }
+  return { fontFamily: "Visby CF Extra Bold" };
 }
 
 function textShapeUnsupported(node: Element): boolean {
@@ -688,9 +1153,10 @@ function normalizeRotation(value: number): number {
 }
 
 function transform(node: Element, sw: number, sh: number): Pick<TextBox, "x" | "y" | "w" | "h"> | null {
-  const xfrm = first(node, A, "xfrm");
-  const off = xfrm ? first(xfrm, A, "off") : undefined;
-  const ext = xfrm ? first(xfrm, A, "ext") : undefined;
+  const props = directChild(node, P, "spPr") ?? directChild(node, P, "grpSpPr");
+  const xfrm = directChild(props, A, "xfrm");
+  const off = directChild(xfrm, A, "off");
+  const ext = directChild(xfrm, A, "ext");
   if (!off || !ext) return null;
   return {
     x: round(num(off, "x") / sw),
@@ -713,16 +1179,6 @@ function textOf(node: Element): string {
   return lines.join("\n").replace(/\u00a0/g, " ").trim();
 }
 
-function colorOf(rpr: Element | undefined, clrMap: Record<string, string>, theme: Theme): string | null {
-  if (!rpr) return null;
-  const solid = first(rpr, A, "solidFill");
-  return solid ? colorNode(solid, clrMap, theme) : null;
-}
-
-function inset(bodyPr: Element | undefined, attr: string, axis: number): number {
-  if (!bodyPr || bodyPr.getAttribute(attr) == null) return 0;
-  return round(Number(bodyPr.getAttribute(attr)) / axis);
-}
 
 async function titleOf(zip: JSZip): Promise<string> {
   const file = zip.file("docProps/core.xml");

@@ -79,10 +79,11 @@ export async function deleteFontFile(id: string): Promise<void> {
 }
 
 export function familyFromFilename(filename: string): string {
-  return filename
+  const base = filename
     .replace(/\.[^.]+$/, "")
     .replace(/[_-]+/g, " ")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 60);
+    .trim();
+  const cleaned = base.replace(/(?:\s+(?:variable(?:\s+font)?|vf))+\s*$/i, "").trim();
+  return (cleaned || base).slice(0, 60);
 }

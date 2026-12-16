@@ -2,6 +2,7 @@ import JSZip from "jszip";
 import {
   SLIDE_ASPECT,
   SLIDE_BACKGROUND,
+  fontStyleKeyword,
   isImageBox,
   type ImageTint,
   type Slide,
@@ -91,11 +92,12 @@ async function loadFonts(slides: Slide[]): Promise<void> {
   for (const slide of slides) {
     for (const box of slide.boxes) {
       if (isImageBox(box)) continue;
-      const style = box.italic ? "oblique" : "normal";
-      const key = `${style}:${box.fontFamily}`;
+      const style = fontStyleKeyword(box.italic);
+      const weight = box.fontWeight ?? 400;
+      const key = `${style}:${weight}:${box.fontFamily}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      jobs.push(document.fonts.load(`${style} 400 64px "${box.fontFamily}"`).catch(() => undefined));
+      jobs.push(document.fonts.load(`${style} ${weight} 64px "${box.fontFamily}"`).catch(() => undefined));
     }
   }
   await Promise.all(jobs);
@@ -208,7 +210,7 @@ function drawText(ctx: CanvasRenderingContext2D, box: TextBox): void {
   const contentH = Math.max(0, frameH - padTop - padBottom);
 
   ctx.save();
-  ctx.font = `${box.italic ? "oblique" : "normal"} 400 ${fontPx}px "${box.fontFamily}", Arial, sans-serif`;
+  ctx.font = `${fontStyleKeyword(box.italic)} ${box.fontWeight ?? 400} ${fontPx}px "${box.fontFamily}", Arial, sans-serif`;
   ctx.fillStyle = box.color;
   ctx.textAlign = box.align === "left" ? "left" : box.align === "right" ? "right" : "center";
   ctx.textBaseline = "alphabetic";

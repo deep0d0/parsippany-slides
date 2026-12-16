@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { SLIDE_BACKGROUND, SLIDE_POINTS, imageTintFilter, isImageBox, type TextBox } from "../shared/types";
+import { SLIDE_BACKGROUND, SLIDE_POINTS, fontStyleKeyword, imageTintFilter, isImageBox, type TextBox } from "../shared/types";
 import type { Slide } from "../shared/types";
 import { imagePlacement } from "./media";
 
@@ -250,7 +250,8 @@ function Line({
           style={{
             fontFamily: `"${box.fontFamily}", Arial, sans-serif`,
             fontSize: `${stage.h * box.fontSize}px`,
-            fontStyle: box.italic ? "oblique" : "normal",
+            fontStyle: fontStyleKeyword(box.italic),
+            fontWeight: box.fontWeight ?? 400,
           }}
           onInput={(event) => {
             const value = event.currentTarget.innerText.replace(/\n$/, "");
