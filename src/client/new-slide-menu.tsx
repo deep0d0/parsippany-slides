@@ -67,13 +67,20 @@ export function NewSlideMenu({
       setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      const root = rootRef.current;
+      if (root && document.activeElement instanceof Node && root.contains(document.activeElement)) {
+        root.querySelector<HTMLElement>("[aria-expanded='true']")?.focus();
+      }
+      setOpen(false);
     };
     window.addEventListener("pointerdown", onPointer);
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     return () => {
       window.removeEventListener("pointerdown", onPointer);
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
     };
   }, [open]);
 
@@ -116,9 +123,7 @@ export function NewSlideMenu({
         onClick={() => setOpen((value) => !value)}
       >
         New slide
-        <span className="new-slide-caret" aria-hidden="true">
-          ▾
-        </span>
+        <span className="new-slide-caret" aria-hidden="true" />
       </button>
       {open ? (
         <div className="new-slide-menu" role="menu" aria-label="Choose a slide style">

@@ -30,8 +30,9 @@ restarts its timer for the slide you land on.
 ## Two screens
 
 The deck is shared, but each show is not. `/play` and `/remote` control screen 1. `/play2` and
-`/remote2` control screen 2. Each screen keeps its own slide, Hold, and Auto, so two rooms can
-show different slides from the same deck at the same time.
+`/remote2` control screen 2. In the editor top bar, the caret next to **Remote** or **Play** opens
+the second-screen link. Each screen keeps its own slide, Hold, and Auto, so two rooms can show
+different slides from the same deck at the same time.
 
 Every edit reaches both screens: new slides, text, images, Hide/Enable, and reorder. Opening a
 different deck starts both screens at slide 1. Screen 2's position, Hold, and Auto are stored in
@@ -52,7 +53,7 @@ archived or deleted, and an archived deck cannot be opened until it is restored.
 
 ## Slide templates
 
-**Templates** in the editor top bar opens `/templates`. **Import PowerPoint…** turns each slide in
+**File → Slide templates…** opens `/templates`. **Import PowerPoint…** turns each slide in
 the file into a reusable slide style. Text takes its position, size, color, alignment, insets, and
 font from the slide, its layout placeholders, and the slide master, so inherited designs match
 PowerPoint. There you can fix imported styles: move or resize objects, edit text, change fonts,

@@ -33,20 +33,28 @@ export function FileMenu({
   const { library: fontLibrary } = useFonts();
 
   useEffect(() => {
+    if (!open) return;
     const onPointer = (event: PointerEvent) => {
       if (rootRef.current?.contains(event.target as Node)) return;
       setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      const root = rootRef.current;
+      if (root && document.activeElement instanceof Node && root.contains(document.activeElement)) {
+        root.querySelector<HTMLElement>("[aria-expanded='true']")?.focus();
+      }
+      setOpen(false);
     };
     window.addEventListener("pointerdown", onPointer);
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     return () => {
       window.removeEventListener("pointerdown", onPointer);
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
     };
-  }, []);
+  }, [open]);
 
   const upload = async (file: File) => {
     setBusy("Reading PowerPoint");

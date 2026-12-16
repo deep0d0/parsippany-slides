@@ -1,4 +1,14 @@
-import { useEffect, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   FONT_FAMILIES,
   FONT_WEIGHT_OPTIONS,
@@ -15,6 +25,14 @@ import type { AlignEdge, AlignTarget, DistributeAxis } from "./align";
 import type { FitMode } from "./fit-text";
 
 const SWATCHES = ["#FFFFFF", "#F6E7C1", "#E4C27A", "#F4F4F6", "#1C1C1F", "#7A1F2B"];
+const ALIGN_EDGES: { edge: AlignEdge; label: string }[] = [
+  { edge: "left", label: "Left" },
+  { edge: "center", label: "Center" },
+  { edge: "right", label: "Right" },
+  { edge: "top", label: "Top" },
+  { edge: "middle", label: "Middle" },
+  { edge: "bottom", label: "Bottom" },
+];
 
 export function FormatBar({
   box,
@@ -52,6 +70,20 @@ export function FormatBar({
   const points = text ? Math.round(text.fontSize * slidePoints) : 80;
   const [sizeDraft, setSizeDraft] = useState<string | null>(null);
   const [alignTarget, setAlignTarget] = useState<AlignTarget>("slide");
+  const [openMenu, setOpenMenu] = useState<"align" | "more" | "color" | null>(null);
+  const alignOpen = openMenu === "align";
+  const moreOpen = openMenu === "more";
+  const colorOpen = openMenu === "color";
+  const alignRef = useRef<HTMLDivElement>(null);
+  const moreRef = useRef<HTMLDivElement>(null);
+  const colorRef = useRef<HTMLDivElement>(null);
+  const alignMenuRef = useRef<HTMLDivElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const colorMenuRef = useRef<HTMLDivElement>(null);
+  const alignStyle = useMenuPosition(alignOpen, alignRef, alignMenuRef);
+  const moreStyle = useMenuPosition(moreOpen, moreRef, moreMenuRef);
+  const colorStyle = useMenuPosition(colorOpen, colorRef, colorMenuRef);
+  const closeMenu = useCallback(() => setOpenMenu(null), []);
   const canDistribute = alignTarget === "slide" ? selectionCount >= 2 : selectionCount >= 3;
   const fontOptions = text && !fonts.includes(text.fontFamily) ? [text.fontFamily, ...fonts] : fonts;
   const selectedFamily = text?.fontFamily.toLowerCase() ?? "";
@@ -62,6 +94,7 @@ export function FormatBar({
   const weightRange = selectedFace ? variableWeightRange(selectedFace) : null;
   const currentWeight = text?.fontWeight ?? 400;
   const showWeight = Boolean(text && (weightRange || currentWeight !== 400));
+  const color = text?.color ?? "#FFFFFF";
   const baseWeights = FONT_WEIGHT_OPTIONS.filter(
     (option) => !weightRange || (option.value >= weightRange[0] && option.value <= weightRange[1]),
   );
@@ -71,7 +104,16 @@ export function FormatBar({
 
   useEffect(() => {
     setSizeDraft(null);
+    setOpenMenu(null);
   }, [box?.id]);
+
+  useEffect(() => {
+    if (selectionCount < 2 && alignTarget === "selection") setAlignTarget("slide");
+  }, [alignTarget, selectionCount]);
+
+  useDismiss(alignOpen, closeMenu, alignRef);
+  useDismiss(moreOpen, closeMenu, moreRef);
+  useDismiss(colorOpen, closeMenu, colorRef);
 
   const commitSize = (raw: string) => {
     const next = Number(raw);
@@ -79,9 +121,13 @@ export function FormatBar({
     setSizeDraft(null);
   };
 
+  const toggleMenu = (menu: "align" | "more" | "color") => {
+    setOpenMenu((current) => (current === menu ? null : menu));
+  };
+
   return (
     <div className="ribbon" role="toolbar" aria-label="Slide formatting">
-      <div className="ribbon-group">
+      <div className="ribbon-group" role="group" aria-label="Insert">
         {newSlideControl}
         <button type="button" className="tool" onClick={onAddBox}>
           Text box
@@ -90,7 +136,8 @@ export function FormatBar({
           Image
         </button>
       </div>
-      <div className="ribbon-group">
+
+      <div className="ribbon-group" role="group" aria-label="Text">
         <label className="tool-field">
           <span className="sr">Font</span>
           <select
@@ -128,9 +175,7 @@ export function FormatBar({
             }}
             onBlur={(event) => commitSize(event.currentTarget.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.currentTarget.blur();
-              }
+              if (event.key === "Enter") event.currentTarget.blur();
             }}
           />
         </label>
@@ -160,136 +205,360 @@ export function FormatBar({
         >
           Italic
         </button>
-      </div>
-      <div className="ribbon-group" role="group" aria-label="Object alignment">
-        <button
-          type="button"
-          className={alignTarget === "selection" ? "tool is-on" : "tool"}
-          aria-pressed={alignTarget === "selection"}
-          disabled={!box || frameLocked}
-          onClick={() => setAlignTarget("selection")}
-        >
-          Selection
-        </button>
-        <button
-          type="button"
-          className={alignTarget === "slide" ? "tool is-on" : "tool"}
-          aria-pressed={alignTarget === "slide"}
-          disabled={!box || frameLocked}
-          onClick={() => setAlignTarget("slide")}
-        >
-          Slide
-        </button>
-        {(["left", "center", "right", "top", "middle", "bottom"] as const).map((edge) => (
+        <div className="overflow-wrap" ref={colorRef}>
           <button
-            key={edge}
             type="button"
-            className="tool is-icon"
-            aria-label={`Align ${edge} to ${alignTarget}`}
-            disabled={!box || frameLocked}
-            onClick={() => onAlign(edge, alignTarget)}
-          >
-            <AlignIcon edge={edge} />
-          </button>
-        ))}
-        {(["horizontal", "vertical"] as const).map((axis) => (
-          <button
-            key={axis}
-            type="button"
-            className="tool is-icon"
-            aria-label={`Distribute ${axis} across ${alignTarget}`}
-            disabled={!canDistribute || frameLocked}
-            onClick={() => onDistribute(axis, alignTarget)}
-          >
-            <DistributeIcon axis={axis} />
-          </button>
-        ))}
-      </div>
-      <div className="ribbon-group" role="group" aria-label="Text fitting">
-        <button type="button" className="tool" disabled={!text || frameLocked} onClick={() => onFit("width")}>
-          Slide width
-        </button>
-        <button type="button" className="tool" disabled={!text || frameLocked} onClick={() => onFit("text")}>
-          Fit text
-        </button>
-      </div>
-      <div className="ribbon-group" role="group" aria-label="Image size">
-        <button
-          type="button"
-          className={image && box?.fit === "cover" ? "tool is-on" : "tool"}
-          aria-pressed={image && box?.fit === "cover"}
-          disabled={!image || frameLocked}
-          onClick={() => onImageFit("cover")}
-        >
-          Scale to slide
-        </button>
-        <button
-          type="button"
-          className={image && box?.fit === "contain" ? "tool is-on" : "tool"}
-          aria-pressed={image && box?.fit === "contain"}
-          disabled={!image || frameLocked}
-          onClick={() => onImageFit("contain")}
-        >
-          Keep proportions
-        </button>
-      </div>
-      <div className="ribbon-group" role="group" aria-label="Text alignment">
-        {(["left", "center", "right"] as const).map((align) => (
-          <button
-            key={align}
-            type="button"
-            className={text?.align === align ? "tool is-on" : "tool"}
-            aria-pressed={text?.align === align}
+            className={colorOpen ? "tool color-trigger is-on" : "tool color-trigger"}
+            aria-label="Text color"
+            title="Text color"
+            aria-haspopup="dialog"
+            aria-expanded={colorOpen}
             disabled={!text || locked}
-            onClick={() => onPatch({ align })}
+            onClick={() => toggleMenu("color")}
           >
-            {align === "left" ? "Left" : align === "center" ? "Center" : "Right"}
+            <span className="color-dot" style={{ background: color }} aria-hidden="true" />
+            Color
+            <span className="overflow-caret" aria-hidden="true" />
           </button>
-        ))}
-      </div>
-      <div className="ribbon-group" role="group" aria-label="Vertical alignment">
-        {(
-          [
-            ["start", "Top"],
-            ["center", "Middle"],
-            ["end", "Bottom"],
-          ] as const
-        ).map(([anchor, label]) => (
+          {colorOpen && text ? (
+            <div
+              className="overflow-menu color-menu"
+              role="dialog"
+              aria-label="Text color"
+              ref={colorMenuRef}
+              style={colorStyle}
+            >
+              <p className="overflow-heading">Text color</p>
+              <div className="color-swatches">
+                {SWATCHES.map((swatch) => (
+                  <button
+                    key={swatch}
+                    type="button"
+                    className={color.toLowerCase() === swatch.toLowerCase() ? "swatch is-on" : "swatch"}
+                    style={{ background: swatch }}
+                    aria-label={swatch}
+                    aria-pressed={color.toLowerCase() === swatch.toLowerCase()}
+                    disabled={locked}
+                    onClick={() => {
+                      onPatch({ color: swatch });
+                      closeMenu();
+                    }}
+                  />
+                ))}
+              </div>
+              <label className="color-custom">
+                <span>Custom</span>
+                <input
+                  className="color-input"
+                  type="color"
+                  aria-label="Custom color"
+                  disabled={locked}
+                  value={/^#[0-9a-fA-F]{6}$/.test(color) ? color : "#FFFFFF"}
+                  onChange={(event) => onPatch({ color: event.target.value })}
+                />
+                <code>{color.toUpperCase()}</code>
+              </label>
+            </div>
+          ) : null}
+        </div>
+        <div className="overflow-wrap" ref={moreRef}>
           <button
-            key={anchor}
             type="button"
-            className={text?.anchor === anchor ? "tool is-on" : "tool"}
-            aria-pressed={text?.anchor === anchor}
-            disabled={!text || locked}
-            onClick={() => onPatch({ anchor })}
+            className={moreOpen ? "tool overflow-trigger is-on" : "tool overflow-trigger"}
+            aria-label="More text options"
+            title="Fit options"
+            aria-haspopup="menu"
+            aria-expanded={moreOpen}
+            disabled={!text || frameLocked}
+            onClick={() => toggleMenu("more")}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+              event.preventDefault();
+              setOpenMenu("more");
+              requestAnimationFrame(() => {
+                const items = moreMenuRef.current?.querySelectorAll<HTMLButtonElement>(
+                  '[role="menuitem"]:not(:disabled)',
+                );
+                if (!items?.length) return;
+                items[event.key === "ArrowUp" ? items.length - 1 : 0]?.focus();
+              });
+            }}
           >
-            {label}
+            More
+            <span className="overflow-caret" aria-hidden="true" />
           </button>
-        ))}
+          {moreOpen ? (
+            <div
+              className="overflow-menu text-menu"
+              role="menu"
+              aria-label="More text options"
+              ref={moreMenuRef}
+              style={moreStyle}
+              onKeyDown={onMenuKeyDown}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                className="overflow-action"
+                disabled={!text || frameLocked}
+                onClick={() => {
+                  closeMenu();
+                  onFit("width");
+                }}
+              >
+                Fit to slide width
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="overflow-action"
+                disabled={!text || frameLocked}
+                onClick={() => {
+                  closeMenu();
+                  onFit("text");
+                }}
+              >
+                Fit text
+              </button>
+            </div>
+          ) : null}
+        </div>
       </div>
-      <div className="ribbon-group" role="group" aria-label="Text color">
-        {SWATCHES.map((color) => (
+
+      {image ? (
+        <div className="ribbon-group" role="group" aria-label="Image">
           <button
-            key={color}
             type="button"
-            className={text?.color.toLowerCase() === color.toLowerCase() ? "swatch is-on" : "swatch"}
-            style={{ background: color }}
-            aria-label={color}
-            disabled={!text || locked}
-            onClick={() => onPatch({ color })}
-          />
-        ))}
-        <input
-          className="color-input"
-          type="color"
-          aria-label="Custom color"
-          disabled={!text || locked}
-          value={text?.color ?? "#FFFFFF"}
-          onChange={(event) => onPatch({ color: event.target.value })}
-        />
+            className={box?.fit === "cover" ? "tool is-on" : "tool"}
+            aria-pressed={box?.fit === "cover"}
+            disabled={!image || frameLocked}
+            onClick={() => onImageFit("cover")}
+          >
+            Scale to slide
+          </button>
+          <button
+            type="button"
+            className={box?.fit === "contain" ? "tool is-on" : "tool"}
+            aria-pressed={box?.fit === "contain"}
+            disabled={!image || frameLocked}
+            onClick={() => onImageFit("contain")}
+          >
+            Keep proportions
+          </button>
+        </div>
+      ) : null}
+
+      <div className="ribbon-group" role="group" aria-label="Alignment">
+        <div className="overflow-wrap" ref={alignRef}>
+          <button
+            type="button"
+            className={alignOpen ? "tool overflow-trigger is-on" : "tool overflow-trigger"}
+            aria-haspopup="dialog"
+            aria-expanded={alignOpen}
+            title="Alignment options"
+            disabled={!box || locked}
+            onClick={() => toggleMenu("align")}
+          >
+            Align
+            <span className="overflow-caret" aria-hidden="true" />
+          </button>
+          {alignOpen ? (
+            <div
+              className="overflow-menu align-menu"
+              role="dialog"
+              aria-label="Alignment options"
+              ref={alignMenuRef}
+              style={alignStyle}
+            >
+              <p className="overflow-heading">Align objects to</p>
+              <div className="segmented" role="group" aria-label="Align objects to">
+                <button
+                  type="button"
+                  className={alignTarget === "slide" ? "is-on" : ""}
+                  aria-pressed={alignTarget === "slide"}
+                  disabled={!box || frameLocked}
+                  onClick={() => setAlignTarget("slide")}
+                >
+                  Slide
+                </button>
+                <button
+                  type="button"
+                  className={alignTarget === "selection" ? "is-on" : ""}
+                  aria-pressed={alignTarget === "selection"}
+                  disabled={!box || frameLocked || selectionCount < 2}
+                  title={selectionCount < 2 ? "Select two or more objects to align to the selection" : undefined}
+                  onClick={() => setAlignTarget("selection")}
+                >
+                  Selection
+                </button>
+              </div>
+              <p className="overflow-heading">Objects</p>
+              <div className="align-grid">
+                {ALIGN_EDGES.map(({ edge, label }) => (
+                  <button
+                    key={edge}
+                    type="button"
+                    className="align-item"
+                    aria-label={`Align ${edge} to ${alignTarget}`}
+                    disabled={!box || frameLocked}
+                    onClick={() => onAlign(edge, alignTarget)}
+                  >
+                    <AlignIcon edge={edge} />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+              <p className="overflow-heading">Distribute</p>
+              <div className="align-grid is-two">
+                {(["horizontal", "vertical"] as const).map((axis) => (
+                  <button
+                    key={axis}
+                    type="button"
+                    className="align-item"
+                    aria-label={`Distribute ${axis} across ${alignTarget}`}
+                    disabled={!canDistribute || frameLocked}
+                    onClick={() => onDistribute(axis, alignTarget)}
+                  >
+                    <DistributeIcon axis={axis} />
+                    <span>{axis === "horizontal" ? "Horizontal" : "Vertical"}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="overflow-divider" />
+              <p className="overflow-heading">Text alignment</p>
+              <div className="segmented" role="group" aria-label="Horizontal text alignment">
+                {(["left", "center", "right"] as const).map((align) => (
+                  <button
+                    key={align}
+                    type="button"
+                    className={text?.align === align ? "is-on" : ""}
+                    aria-pressed={text?.align === align}
+                    disabled={!text || locked}
+                    onClick={() => onPatch({ align })}
+                  >
+                    {align === "left" ? "Left" : align === "center" ? "Center" : "Right"}
+                  </button>
+                ))}
+              </div>
+              <p className="overflow-heading">Vertical alignment</p>
+              <div className="segmented" role="group" aria-label="Vertical text alignment">
+                {(
+                  [
+                    ["start", "Top"],
+                    ["center", "Middle"],
+                    ["end", "Bottom"],
+                  ] as const
+                ).map(([anchor, label]) => (
+                  <button
+                    key={anchor}
+                    type="button"
+                    className={text?.anchor === anchor ? "is-on" : ""}
+                    aria-pressed={text?.anchor === anchor}
+                    disabled={!text || locked}
+                    onClick={() => onPatch({ anchor })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </div>
       </div>
     </div>
   );
+}
+
+function useDismiss(
+  open: boolean,
+  setOpen: (open: boolean) => void,
+  ref: RefObject<HTMLDivElement | null>,
+) {
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (event: PointerEvent) => {
+      if (ref.current?.contains(event.target as Node)) return;
+      setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      const root = ref.current;
+      if (root && document.activeElement instanceof Node && root.contains(document.activeElement)) {
+        root.querySelector<HTMLElement>("[aria-haspopup][aria-expanded='true']")?.focus();
+      }
+      setOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointer);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [open, ref, setOpen]);
+}
+
+function useMenuPosition(
+  open: boolean,
+  anchorRef: RefObject<HTMLDivElement | null>,
+  menuRef: RefObject<HTMLDivElement | null>,
+): CSSProperties | undefined {
+  const [style, setStyle] = useState<CSSProperties | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!open) {
+      setStyle(undefined);
+      return;
+    }
+    const update = () => {
+      const anchor = anchorRef.current;
+      const menu = menuRef.current;
+      if (!anchor || !menu) return;
+      const trigger = anchor.getBoundingClientRect();
+      const rect = menu.getBoundingClientRect();
+      const margin = 8;
+      const gap = 6;
+      let left = trigger.left;
+      if (left + rect.width > window.innerWidth - margin) left = trigger.right - rect.width;
+      left = Math.max(margin, Math.min(left, window.innerWidth - rect.width - margin));
+      let top = trigger.bottom + gap;
+      if (top + rect.height > window.innerHeight - margin) {
+        const above = trigger.top - rect.height - gap;
+        top = above >= margin ? above : Math.max(margin, window.innerHeight - rect.height - margin);
+      }
+      setStyle({
+        position: "fixed",
+        left: Math.round(left),
+        top: Math.round(top),
+        right: "auto",
+        bottom: "auto",
+        maxHeight: Math.max(120, Math.min(560, window.innerHeight - top - margin)),
+      });
+    };
+    update();
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+    };
+  }, [open, anchorRef, menuRef]);
+  return style;
+}
+
+function onMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+  const items = Array.from(
+    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'),
+  );
+  if (!items.length) return;
+  event.preventDefault();
+  const current = items.indexOf(document.activeElement as HTMLButtonElement);
+  let next = 0;
+  if (event.key === "End") next = items.length - 1;
+  else if (event.key === "ArrowDown") next = current < 0 ? 0 : (current + 1) % items.length;
+  else if (event.key === "ArrowUp") next = current <= 0 ? items.length - 1 : current - 1;
+  items[next]?.focus();
 }
 
 function DistributeIcon({ axis }: { axis: DistributeAxis }) {

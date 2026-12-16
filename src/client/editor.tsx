@@ -531,9 +531,6 @@ export function Editor() {
           </button>
         </div>
         <div className="top-actions">
-          <a className="tool top-action-link" href="/templates" target="_blank" rel="noreferrer">
-            Templates
-          </a>
           <button type="button" className="tool" onClick={() => setTidyOpen(true)}>
             Tidy up
           </button>
@@ -541,24 +538,24 @@ export function Editor() {
             Digest
           </button>
         </div>
-        <Status status={status} hold={state.hold} />
-        <nav className="top-links">
+        <nav className="top-links" aria-label="Pages and screens">
           <a href="/approvals" target="_blank" rel="noreferrer">
             Approvals
           </a>
-          <a href="/remote" target="_blank" rel="noreferrer">
-            Remote
-          </a>
-          <a href="/play" target="_blank" rel="noreferrer">
-            Play
-          </a>
-          <a href="/remote2" target="_blank" rel="noreferrer">
-            Remote 2
-          </a>
-          <a href="/play2" target="_blank" rel="noreferrer">
-            Play 2
-          </a>
+          <TopLinkMenu
+            label="Remote"
+            href="/remote"
+            secondaryLabel="Remote 2"
+            secondaryHref="/remote2"
+          />
+          <TopLinkMenu
+            label="Play"
+            href="/play"
+            secondaryLabel="Play 2"
+            secondaryHref="/play2"
+          />
         </nav>
+        <Status status={status} hold={state.hold} />
       </header>
       <FormatBar
         box={box}
@@ -1197,6 +1194,71 @@ function HistoryIcon({ direction }: { direction: "undo" | "redo" }) {
       <path d="M3.5 6.5h7a2.5 2.5 0 0 1 0 5H8" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M6 3.8 3.5 6.5 6 9.2" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
+  );
+}
+
+function TopLinkMenu({
+  label,
+  href,
+  secondaryLabel,
+  secondaryHref,
+}: {
+  label: string;
+  href: string;
+  secondaryLabel: string;
+  secondaryHref: string;
+}) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (event: PointerEvent) => {
+      if (rootRef.current?.contains(event.target as Node)) return;
+      setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      const root = rootRef.current;
+      if (root && document.activeElement instanceof Node && root.contains(document.activeElement)) {
+        root.querySelector<HTMLElement>("[aria-expanded='true']")?.focus();
+      }
+      setOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointer);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [open]);
+
+  return (
+    <div className={open ? "nav-menu-wrap is-open" : "nav-menu-wrap"} ref={rootRef}>
+      <a className="nav-main-link" href={href} target="_blank" rel="noreferrer" onClick={() => setOpen(false)}>
+        {label}
+      </a>
+      <button
+        type="button"
+        className="nav-caret"
+        aria-label={`More ${label} options`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span aria-hidden="true" />
+      </button>
+      {open ? (
+        <div className="nav-dropdown" role="menu" aria-label={`${label} options`}>
+          <a role="menuitem" href={secondaryHref} target="_blank" rel="noreferrer" onClick={() => setOpen(false)}>
+            <strong>{secondaryLabel}</strong>
+            <span>Second screen</span>
+          </a>
+        </div>
+      ) : null}
+    </div>
   );
 }
 

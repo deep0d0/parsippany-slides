@@ -33,17 +33,20 @@ export function ContextMenu({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
     };
     const onPointer = (event: PointerEvent) => {
       if (menuRef.current?.contains(event.target as Node)) return;
       onClose();
     };
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     window.addEventListener("pointerdown", onPointer);
     window.addEventListener("scroll", onClose, true);
     return () => {
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("pointerdown", onPointer);
       window.removeEventListener("scroll", onClose, true);
     };
