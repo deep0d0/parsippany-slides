@@ -8,6 +8,8 @@ as one Docker container on a home server.
 | Page | Address | Who uses it |
 |---|---|---|
 | Editor | `/` | Staff. Add, duplicate, and reorder slides; move and style text boxes; upload PPTX files and images; set timing; tag sponsorship slides; run Tidy up; manage the deck library. |
+| Templates | `/templates` | Staff. Import a PowerPoint as a slide template, fix its slide styles, and choose the default template. |
+| Fonts | `/fonts` | Staff. Upload and remove fonts for templates and decks. |
 | Lobby screen | `/play` | The ProPresenter browser (or a phone, which turns it into the desk remote). No chrome, just the slide. Auto and Hold live here too. |
 | Desk remote | `/remote` | Front desk. Previous, Next, jump list, and Hold. Same layout as a phone on `/play`. |
 | Second lobby screen | `/play2` | A second display. It shows the same deck as screen 1, but moves on its own. |
@@ -48,15 +50,41 @@ lobby and the digest, **Archive** keeps the files but takes the deck out of rota
 puts it back, and **Delete** removes the deck file and its uploaded art. The live deck cannot be
 archived or deleted, and an archived deck cannot be opened until it is restored.
 
+## Slide templates
+
+**Templates** in the editor top bar opens `/templates`. **Import PowerPoint…** turns each slide in
+the file into a reusable slide style. There you can fix imported styles: move or resize objects,
+edit text, change fonts, colors, and backgrounds, add, duplicate, or remove styles, and press
+**Save template**.
+
+**Make default** switches the template used by the editor's **New slide** menu. **New slide** opens
+a menu with **Blank slide** and the styles from the default template. Choosing a style adds a new
+slide with its own copy of the design and images.
+
+Use **Design** in the editor's Slide panel to **Apply template style…** to the current slide, or
+**Save slide as template style…** to capture the current slide in a template. Applying a style
+keeps the slide's text in unlocked text boxes; locked template text boxes keep their own text. It
+changes only the slide you apply it to. Other slides and archived decks keep their designs.
+Template changes never alter saved decks.
+
+## Fonts
+
+`/fonts` (also **File → Fonts…**) lists built-in and uploaded fonts and lets you upload `.ttf`,
+`.otf`, `.woff`, or `.woff2` files. Each family can have one normal and one italic file. Uploaded
+fonts load through `/api/fonts.css` on every page and in PNG downloads. Use the same family name as
+in PowerPoint so an imported template keeps that font. Fonts live in `SLIDES_ARCHIVE_DIR/fonts/`.
+Deleting a font does not change saved decks; slides that use it fall back to Arial.
+
 ## Slide archive
 
-Decks, uploaded images, and the deck-library index live in `SLIDES_ARCHIVE_DIR`. The app image
-ships only a blank starter slide plus the two short Telegram help recordings, and contains no
-announcement deck files. On unRAID the template mounts
+Decks, uploaded images, templates, fonts, and the deck-library index live in `SLIDES_ARCHIVE_DIR`.
+The app image ships only a blank starter slide plus the two short Telegram help recordings, and
+contains no announcement deck files. On unRAID the template mounts
 `/mnt/user/AVMandal Files/Sponsorship Slides Archive` at `/slides`. The app creates `decks/`,
-`media/`, and `library.json` there. `DATA_DIR` keeps the live room state, Telegram settings, and the
-approval queue. Images embedded in a PowerPoint, or uploaded directly, can be up to 20 MB each; the
-importer checks extracted artwork before it creates a deck.
+`media/`, `fonts/`, `templates.json`, `fonts.json`, and `library.json` there. `DATA_DIR` keeps the
+live room state, Telegram settings, and the approval queue. Images embedded in a PowerPoint, or
+uploaded directly, can be up to 20 MB each; the importer checks extracted artwork before it creates
+a deck.
 
 ## Tidy up
 
@@ -161,7 +189,7 @@ npm run dev          # client on :5173, proxies /api to :8080
 | `PORT` | `8080` | HTTP and WebSocket port. |
 | `HOST` | `0.0.0.0` | Interface to bind. |
 | `DATA_DIR` | `./data` | Room state, Telegram settings, and the approval queue. |
-| `SLIDES_ARCHIVE_DIR` | `DATA_DIR` | Decks, media, and the deck-library index. Mount this on the share. |
+| `SLIDES_ARCHIVE_DIR` | `DATA_DIR` | Decks, media, templates, fonts, and the deck-library index. Mount this on the share. |
 | `DIST_DIR` | `./dist` | Built client. |
 | `API_ORIGIN` | `http://127.0.0.1:8080` | Dev only: where Vite proxies `/api`. |
 
@@ -176,7 +204,11 @@ DATA_DIR/
 SLIDES_ARCHIVE_DIR/
   decks/<fileId>.json    every saved deck
   media/<fileId>/<file>  uploaded slide art
+  media/<tplId>/<file>   template art
   media/_shared/<file>   shared art, including Telegram submissions
+  templates.json         slide templates and the default template ID
+  fonts/<fontId>.<ext>   uploaded font files
+  fonts.json             uploaded font names and styles
   library.json           archived deck IDs
 ```
 

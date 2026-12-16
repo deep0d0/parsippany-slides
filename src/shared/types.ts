@@ -8,6 +8,7 @@ export const DEFAULT_ADVANCE_SECONDS = 8;
 export const MIN_ADVANCE_SECONDS = 1;
 export const MAX_ADVANCE_SECONDS = 600;
 export const MAX_MEDIA_BYTES = 20_000_000;
+export const MAX_FONT_BYTES = 20_000_000;
 /** Base page color when a slide has no art or solid fill. Keep in sync with .slide in styles.css. */
 export const SLIDE_BACKGROUND = "#141416";
 export type ImageFit = "cover" | "contain";
@@ -23,6 +24,13 @@ export const FONT_FAMILIES = [
   "Visby CF Extra Bold",
   "Visby CF Heavy",
 ] as const;
+
+/** Font family names are plain names. Reject quotes and CSS punctuation. */
+export function isSafeFontFamily(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const name = value.trim();
+  return name.length > 0 && name.length <= 60 && /^[A-Za-z0-9][A-Za-z0-9 ._&()'-]*$/.test(name);
+}
 
 export type TextBox = {
   id: string;
@@ -127,6 +135,44 @@ export type Deck = {
   /** Default seconds per slide during autoplay. Missing means DEFAULT_ADVANCE_SECONDS. */
   advanceSeconds?: number;
   slides: Slide[];
+};
+
+/** One reusable slide style. Locked text boxes keep their own text when the style is applied. */
+export type TemplateSlide = {
+  id: string;
+  name: string;
+  background: string | null;
+  backgroundColor?: string;
+  backgroundTint?: ImageTint;
+  boxes: TextBox[];
+};
+
+export type SlideTemplate = {
+  id: string;
+  name: string;
+  slidePoints?: number;
+  slides: TemplateSlide[];
+  updatedAt: number;
+};
+
+export type TemplateLibrary = {
+  defaultTemplateId: string | null;
+  templates: SlideTemplate[];
+};
+
+export type UploadedFont = {
+  id: string;
+  family: string;
+  file: string;
+  format: "truetype" | "opentype" | "woff" | "woff2";
+  style: "normal" | "italic";
+  size: number;
+  uploadedAt: number;
+};
+
+export type FontLibrary = {
+  builtIn: string[];
+  uploaded: UploadedFont[];
 };
 
 export type RoomState = {

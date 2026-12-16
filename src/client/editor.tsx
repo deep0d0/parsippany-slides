@@ -21,14 +21,17 @@ import {
 import { alignFrames, distributeFrames, type AlignEdge, type AlignTarget, type DistributeAxis } from "./align";
 import { AttendancePanel } from "./attendance-panel";
 import { makeQrFile, readAttendanceImage } from "./attendance";
+import { ApplyStylePanel, SaveStylePanel } from "./design-panels";
 import { fitBox, type FitMode } from "./fit-text";
 import { ContextMenu, type MenuItem } from "./context-menu";
 import { FileMenu } from "./file-menu";
 import { FormatBar } from "./format-bar";
+import { useFonts } from "./fonts";
 import { useDeckHistory } from "./history";
 import { LayersPanel } from "./layers";
 import { duplicateSlide, imageBox, nativeImageFrame, newId, textBox } from "./ids";
 import { saveImage } from "./media";
+import { NewSlideMenu } from "./new-slide-menu";
 import { SlideView } from "./slide-view";
 import { TelegramPanel } from "./telegram-panel";
 import { TidyPanel } from "./tidy-panel";
@@ -54,6 +57,9 @@ export function Editor() {
   const [attendanceError, setAttendanceError] = useState<string | null>(null);
   const [tidyOpen, setTidyOpen] = useState(false);
   const [telegramOpen, setTelegramOpen] = useState(false);
+  const [designMode, setDesignMode] = useState<"apply" | "save" | null>(null);
+  const [designToast, setDesignToast] = useState<string | null>(null);
+  const { families: fontFamilies } = useFonts();
   const lineField = useRef<HTMLTextAreaElement>(null);
   const imagePickerRef = useRef<HTMLInputElement>(null);
   const attendancePickerRef = useRef<HTMLInputElement>(null);
@@ -74,6 +80,12 @@ export function Editor() {
     void document.fonts.load('16px "Visby CF Heavy"');
     void document.fonts.load('16px "Visby CF Extra Bold"');
   }, [state]);
+
+  useEffect(() => {
+    if (!designToast) return;
+    const timer = window.setTimeout(() => setDesignToast(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [designToast]);
 
   useEffect(() => {
     const field = lineField.current;
@@ -126,6 +138,7 @@ export function Editor() {
         setMenu(null);
         setPendingImage(null);
         setImageError(null);
+        setDesignMode(null);
       }
       if ((event.key === "Backspace" || event.key === "Delete") && !typing && selectedIds.length && slide) {
         event.preventDefault();
@@ -255,12 +268,6 @@ export function Editor() {
       if (patch) patches.push({ boxId: item.id, patch });
     }
     for (const item of patches) send({ type: "updateBox", slideId: slide.id, boxId: item.boxId, patch: item.patch });
-  };
-  const insert = (created: ReturnType<typeof duplicateSlide>, boxId: string | null) => {
-    send({ type: "insertSlide", afterId: slide.id, slide: created });
-    setSelectedSlideId(created.id);
-    setSelectedIds(boxId ? [boxId] : []);
-    setEditingId(boxId);
   };
   const removeSlide = (slideId: string) => {
     const source = state.deck.slides.find((item) => item.id === slideId);
@@ -524,6 +531,9 @@ export function Editor() {
           </button>
         </div>
         <div className="top-actions">
+          <a className="tool top-action-link" href="/templates" target="_blank" rel="noreferrer">
+            Templates
+          </a>
           <button type="button" className="tool" onClick={() => setTidyOpen(true)}>
             Tidy up
           </button>
@@ -554,18 +564,18 @@ export function Editor() {
         box={box}
         slidePoints={state.deck.slidePoints}
         selectionCount={selectedIds.length}
-        onNewSlide={() => {
-          const createdBox = textBox();
-          insert(
-            {
-              id: newId("s"),
-              hidden: false,
-              background: null,
-              boxes: [createdBox],
-            },
-            createdBox.id,
-          );
-        }}
+        fonts={fontFamilies}
+        newSlideControl={
+          <NewSlideMenu
+            fileId={state.fileId}
+            onInsert={(created) => {
+              send({ type: "insertSlide", afterId: slide.id, slide: created });
+              setSelectedSlideId(created.id);
+              setSelectedIds([]);
+              setEditingId(null);
+            }}
+          />
+        }
         onAddBox={() => {
           const created = textBox();
           send({ type: "addBox", slideId: slide.id, box: created });
@@ -717,6 +727,35 @@ export function Editor() {
               >
                 {slide.id === onScreenId ? "On screen" : "Show this slide"}
               </button>
+
+              <div className="design-controls">
+                <div className="image-controls-head">
+                  <h3>Design</h3>
+                </div>
+                <div className="design-controls-actions">
+                  <button
+                    type="button"
+                    className="tool"
+                    disabled={attendanceSlide}
+                    onClick={() => setDesignMode("apply")}
+                  >
+                    Apply template style…
+                  </button>
+                  <button
+                    type="button"
+                    className="tool"
+                    disabled={attendanceSlide}
+                    onClick={() => setDesignMode("save")}
+                  >
+                    Save slide as template style…
+                  </button>
+                </div>
+                <p className="hint">
+                  {attendanceSlide
+                    ? "The attendance slide keeps its own layout."
+                    : "Change this slide only. Other slides and archived decks keep their designs."}
+                </p>
+              </div>
 
               <div className="sponsor-control">
                 <button
@@ -975,7 +1014,7 @@ export function Editor() {
               <p className="hint">
                 {attendanceSlide
                   ? "The attendance slide always stays first. You can disable it from the slide menu, but it cannot be deleted."
-                  : "New slide starts blank. Add a text box or an image, then right-click to duplicate or delete. Ctrl+C copies the selection and Ctrl+Shift+V pastes it in place (⌘ on a Mac)."}
+                  : "New slide opens a menu with Blank slide and the styles from your default template. Add a text box or an image, then right-click to duplicate or delete. Ctrl+C copies the selection and Ctrl+Shift+V pastes it in place (⌘ on a Mac)."}
               </p>
               {box && !isImageBox(box) ? <p className="font-note">{box.fontFamily}</p> : null}
 
@@ -1033,6 +1072,33 @@ export function Editor() {
         />
       ) : null}
       {telegramOpen ? <TelegramPanel onClose={() => setTelegramOpen(false)} /> : null}
+      {designMode === "apply" ? (
+        <ApplyStylePanel
+          fileId={state.fileId}
+          slide={slide}
+          onApply={(next) => {
+            applySlides(state.deck.slides.map((item) => (item.id === slide.id ? next : item)));
+            setSelectedIds([]);
+            setEditingId(null);
+            setDesignMode(null);
+            setDesignToast("Design applied to this slide.");
+          }}
+          onClose={() => setDesignMode(null)}
+        />
+      ) : null}
+      {designMode === "save" ? (
+        <SaveStylePanel
+          fileId={state.fileId}
+          slide={slide}
+          deckTitle={state.deck.title}
+          slidePoints={state.deck.slidePoints}
+          onSaved={(message) => {
+            setDesignMode(null);
+            setDesignToast(message);
+          }}
+          onClose={() => setDesignMode(null)}
+        />
+      ) : null}
       {pendingImage ? (
         <div className="sheet-back" role="presentation" onClick={() => setPendingImage(null)}>
           <div className="sheet" role="dialog" aria-labelledby="place-image-title" onClick={(event) => event.stopPropagation()}>
@@ -1059,6 +1125,7 @@ export function Editor() {
         </div>
       ) : null}
       {imageError ? <p className="file-toast image-toast">{imageError}</p> : null}
+      {designToast ? <p className="file-toast image-toast is-note">{designToast}</p> : null}
     </div>
   );
 }

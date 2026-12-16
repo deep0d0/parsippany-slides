@@ -1,16 +1,17 @@
 import { ensureAttendanceSlide } from "./attendance";
 import {
-  FONT_FAMILIES,
   MAX_ADVANCE_SECONDS,
   MIN_ADVANCE_SECONDS,
   SLIDE_POINTS,
   clampIndex,
   isMediaUrl,
+  isSafeFontFamily,
   visibleSlides,
   type BoxPatch,
   type ClientMessage,
   type RoomState,
   type Slide,
+  type TemplateSlide,
   type TextBox,
 } from "./types";
 
@@ -66,8 +67,8 @@ function sanitizeBox(box: TextBox): TextBox | null {
   const color = /^#[0-9a-fA-F]{6}$/.test(box.color) ? box.color : "#FFFFFF";
   const align = box.align === "left" || box.align === "right" ? box.align : "center";
   const anchor = box.anchor === "start" || box.anchor === "end" ? box.anchor : "center";
-  const fontFamily = FONT_FAMILIES.includes(box.fontFamily as (typeof FONT_FAMILIES)[number])
-    ? box.fontFamily
+  const fontFamily = isSafeFontFamily(box.fontFamily)
+    ? box.fontFamily.trim()
     : "Visby CF Extra Bold";
   const cleaned: TextBox = {
     ...box,
@@ -154,10 +155,10 @@ function sanitizeSlide(slide: Slide): Slide | null {
   return cleaned;
 }
 
-function applyPatch(box: TextBox, patch: BoxPatch) {
+export function applyBoxPatch(box: TextBox, patch: BoxPatch) {
   if (typeof patch.text === "string" && box.kind !== "image") box.text = patch.text.slice(0, 800);
-  if (typeof patch.fontFamily === "string" && FONT_FAMILIES.includes(patch.fontFamily as (typeof FONT_FAMILIES)[number])) {
-    box.fontFamily = patch.fontFamily;
+  if (isSafeFontFamily(patch.fontFamily)) {
+    box.fontFamily = patch.fontFamily.trim();
   }
   if (typeof patch.fontSize === "number") {
     box.fontSize = clampUnit(patch.fontSize * SLIDE_POINTS, 8, SLIDE_POINTS) / SLIDE_POINTS;
@@ -229,7 +230,7 @@ export function reduce(state: RoomState, message: ClientMessage): RoomState {
     ) {
       return state;
     }
-    applyPatch(box, message.patch);
+    applyBoxPatch(box, message.patch);
     return next;
   }
 
@@ -384,6 +385,36 @@ export function reduce(state: RoomState, message: ClientMessage): RoomState {
 
 function findBox(state: RoomState, slideId: string, boxId: string): TextBox | undefined {
   return state.deck.slides.find((slide) => slide.id === slideId)?.boxes.find((box) => box.id === boxId);
+}
+
+function sanitizeTemplateSlide(slide: Slide): TemplateSlide | null {
+  const clean = sanitizeSlide(slide);
+  if (!clean) return null;
+  const candidate = (slide as Partial<TemplateSlide>).name;
+  const rawName = typeof candidate === "string" ? candidate : "";
+  const name = rawName.replace(/\s+/g, " ").trim().slice(0, 60) || "Slide style";
+  const style: TemplateSlide = {
+    id: clean.id,
+    name,
+    background: clean.background,
+    boxes: clean.boxes,
+  };
+  if (clean.backgroundColor) style.backgroundColor = clean.backgroundColor;
+  if (clean.backgroundTint) style.backgroundTint = clean.backgroundTint;
+  return style;
+}
+
+export function sanitizeTemplateSlides(list: unknown): TemplateSlide[] {
+  if (!Array.isArray(list)) return [];
+  const styles: TemplateSlide[] = [];
+  const seen = new Set<string>();
+  for (const item of list.slice(0, MAX_SLIDES)) {
+    const style = sanitizeTemplateSlide(item as Slide);
+    if (!style || seen.has(style.id)) continue;
+    seen.add(style.id);
+    styles.push(style);
+  }
+  return styles;
 }
 
 export function sanitizeSlides(list: unknown): Slide[] {

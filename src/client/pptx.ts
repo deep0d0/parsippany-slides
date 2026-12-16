@@ -44,7 +44,7 @@ export type ImportedPptx = {
   media: PptxMedia[];
 };
 
-type Theme = { colors: Record<string, string> };
+type Theme = { colors: Record<string, string>; majorFont?: string; minorFont?: string };
 type Background = { color: string | null; image: string | null };
 
 type StoredPicture = {
@@ -62,7 +62,10 @@ type StoredPicture = {
   unsupported: boolean;
 };
 
-export async function importPptx(file: File): Promise<ImportedPptx> {
+export async function importPptx(
+  file: File,
+  knownFonts: readonly string[] = FONT_FAMILIES,
+): Promise<ImportedPptx> {
   const zip = await JSZip.loadAsync(file);
   const presentation = parse(await read(zip, "ppt/presentation.xml"));
   const size = first(presentation, P, "sldSz");
@@ -157,7 +160,7 @@ export async function importPptx(file: File): Promise<ImportedPptx> {
             continue;
           }
           if (textShapeUnsupported(child)) needsRaster = true;
-          const box = textBox(child, frame, index + 1, slidePoints, sw, sh, clrMap, theme);
+          const box = textBox(child, frame, index + 1, slidePoints, sw, sh, clrMap, theme, knownFonts);
           if (box) boxes.push(box);
         } else {
           needsRaster = true;
@@ -220,7 +223,8 @@ async function themeOf(zip: JSZip): Promise<Theme> {
     .filter((name) => /^ppt\/theme\/theme\d+\.xml$/.test(name))
     .sort()[0];
   if (!path) return { colors: {} };
-  const scheme = first(parse(await read(zip, path)), A, "clrScheme");
+  const root = parse(await read(zip, path));
+  const scheme = first(root, A, "clrScheme");
   const colors: Record<string, string> = {};
   if (scheme) {
     for (const entry of [...scheme.children]) {
@@ -228,7 +232,17 @@ async function themeOf(zip: JSZip): Promise<Theme> {
       if (color) colors[entry.localName] = color;
     }
   }
-  return { colors };
+  const fontScheme = first(root, A, "fontScheme");
+  const latinOf = (name: string) => {
+    const group = fontScheme ? first(fontScheme, A, name) : undefined;
+    return (group ? first(group, A, "latin")?.getAttribute("typeface")?.trim() : "") ?? "";
+  };
+  const theme: Theme = { colors };
+  const majorFont = latinOf("majorFont");
+  const minorFont = latinOf("minorFont");
+  if (majorFont) theme.majorFont = majorFont;
+  if (minorFont) theme.minorFont = minorFont;
+  return theme;
 }
 
 async function slideBackground(
@@ -455,15 +469,22 @@ function textBox(
   sh: number,
   clrMap: Record<string, string>,
   theme: Theme,
+  knownFonts: readonly string[],
 ): TextBox | null {
   const body = first(node, P, "txBody");
   if (!body) return null;
   const rpr = first(node, A, "rPr");
   const latin = rpr ? first(rpr, A, "latin") : undefined;
-  const typeface = latin?.getAttribute("typeface") ?? "";
-  const fontFamily = FONT_FAMILIES.includes(typeface as (typeof FONT_FAMILIES)[number])
-    ? typeface
-    : "Visby CF Extra Bold";
+  const rawTypeface = latin?.getAttribute("typeface")?.trim() ?? "";
+  const themeFont = /^\+(mj|mn)-(?:lt|ea|cs)$/i.exec(rawTypeface);
+  const typeface = themeFont
+    ? themeFont[1].toLowerCase() === "mj"
+      ? theme.majorFont ?? ""
+      : theme.minorFont ?? ""
+    : rawTypeface;
+  const fontFamily =
+    knownFonts.find((family) => family.toLowerCase() === typeface.toLowerCase()) ??
+    "Visby CF Extra Bold";
   const sz = rpr?.getAttribute("sz");
   const fontSize = (sz ? Number(sz) / 100 : 72) / slidePoints;
   const ppr = first(node, A, "pPr");

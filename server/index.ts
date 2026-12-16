@@ -19,9 +19,11 @@ import seedJson from "../src/data/deck.json";
 import { ensureAttendanceSlide } from "../src/shared/attendance";
 import { reduce, sanitizeSeconds, sanitizeSlides, sanitizeTitle } from "../src/shared/reduce";
 import { ApprovalError, ApprovalService, isHelpVideoFile } from "./approvals";
+import { DesignError, DesignStore } from "./designs";
 import { TelegramError, TelegramService } from "./telegram";
 import {
   DEFAULT_ADVANCE_SECONDS,
+  MAX_FONT_BYTES,
   MAX_MEDIA_BYTES,
   clampIndex,
   isClientMessage,
@@ -58,6 +60,7 @@ const TELEGRAM_FILE = join(DATA_DIR, "telegram.json");
 const APPROVALS_FILE = join(DATA_DIR, "approvals.json");
 const ALT_STATE_FILE = join(DATA_DIR, "state-alt.json");
 const ARCHIVE_MIGRATION_FILE = join(DATA_DIR, "archive-migrated.json");
+const designs = new DesignStore({ archiveDir: SLIDES_ARCHIVE_DIR, mediaDir: MEDIA_DIR });
 
 const STATIC_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -201,6 +204,7 @@ class Room {
     await mkdir(SLIDES_ARCHIVE_DIR, { recursive: true });
     await mkdir(DECKS_DIR, { recursive: true });
     await mkdir(MEDIA_DIR, { recursive: true });
+    await designs.init();
     if (SLIDES_ARCHIVE_DIR !== DATA_DIR) await this.migrateLegacyArchive();
     await this.loadLibrary();
     await this.scan();
@@ -890,6 +894,66 @@ async function handleApi(
     return true;
   }
 
+  if (pathname === "/api/fonts.css" && (req.method === "GET" || req.method === "HEAD")) {
+    const css = designs.fontCss();
+    res.writeHead(200, {
+      "Content-Type": "text/css; charset=utf-8",
+      "Content-Length": Buffer.byteLength(css),
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    });
+    if (req.method === "HEAD") res.end();
+    else res.end(css);
+    return true;
+  }
+
+  if (pathname === "/api/fonts") {
+    if (req.method === "GET") {
+      sendJson(res, 200, designs.listFonts());
+      return true;
+    }
+    if (req.method === "POST") {
+      const url = new URL(req.url ?? "/", "http://localhost");
+      const bytes = await readBody(req, MAX_FONT_BYTES);
+      sendJson(
+        res,
+        200,
+        await designs.addFont({
+          family: url.searchParams.get("family") ?? "",
+          style: url.searchParams.get("style") ?? "normal",
+          filename: url.searchParams.get("name") ?? "",
+          bytes: new Uint8Array(bytes),
+        }),
+      );
+      return true;
+    }
+  }
+
+  const fontFile = pathname.match(/^\/api\/fonts\/file\/([\w.-]+)$/);
+  if (fontFile && (req.method === "GET" || req.method === "HEAD")) {
+    const found = await designs.readFont(safeSegment(fontFile[1]));
+    if (!found) {
+      sendJson(res, 404, { error: "Not found" });
+      return true;
+    }
+    res.writeHead(200, {
+      "Content-Type": found.mime,
+      "Content-Length": found.bytes.byteLength,
+      "Cache-Control": "public, max-age=31536000, immutable",
+      "X-Content-Type-Options": "nosniff",
+    });
+    if (req.method === "HEAD") res.end();
+    else res.end(found.bytes);
+    return true;
+  }
+
+  const fontDelete = pathname.match(/^\/api\/fonts\/([\w-]+)$/);
+  if (fontDelete && req.method === "DELETE") {
+    await designs.deleteFont(safeSegment(fontDelete[1]));
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+
   const sharedMedia = pathname.match(/^\/media\/([\w.-]+)$/);
   if (sharedMedia && (req.method === "GET" || req.method === "HEAD")) {
     const found = await room.readMedia("_shared", safeSegment(sharedMedia[1]));
@@ -955,6 +1019,69 @@ async function handleApi(
     await room.deleteFile(safeSegment(removeFile[1]));
     sendJson(res, 200, { ok: true });
     return true;
+  }
+
+  const copyFileMedia = pathname.match(/^\/api\/files\/([\w-]+)\/media\/copy$/);
+  if (copyFileMedia && req.method === "POST") {
+    const body = (await readJson(req)) as { srcs?: unknown } | null;
+    sendJson(res, 200, { map: await designs.copyMedia("file", copyFileMedia[1], body?.srcs) });
+    return true;
+  }
+
+  if (pathname === "/api/templates") {
+    if (req.method === "GET") {
+      sendJson(res, 200, designs.listTemplates());
+      return true;
+    }
+    if (req.method === "POST") {
+      const body = (await readJson(req)) as { name?: unknown; slidePoints?: unknown; slides?: unknown } | null;
+      sendJson(res, 200, await designs.createTemplate(body));
+      return true;
+    }
+  }
+
+  if (pathname === "/api/templates/default" && req.method === "PUT") {
+    const body = (await readJson(req)) as { id?: unknown } | null;
+    if (body?.id !== null && typeof body?.id !== "string") {
+      throw new HttpError("Choose a template or clear the default.", 400);
+    }
+    sendJson(res, 200, await designs.setDefaultTemplate(body.id));
+    return true;
+  }
+
+  const copyTemplateMedia = pathname.match(/^\/api\/templates\/([\w-]+)\/media\/copy$/);
+  if (copyTemplateMedia && req.method === "POST") {
+    const body = (await readJson(req)) as { srcs?: unknown } | null;
+    sendJson(res, 200, { map: await designs.copyMedia("template", copyTemplateMedia[1], body?.srcs) });
+    return true;
+  }
+
+  const templateMedia = pathname.match(/^\/api\/templates\/([\w-]+)\/media\/([\w.-]+)$/);
+  if (templateMedia && req.method === "PUT") {
+    const bytes = await readBody(req, MAX_MEDIA_BYTES);
+    const mime = String(req.headers["content-type"] ?? "application/octet-stream");
+    await designs.saveTemplateMedia(
+      safeSegment(templateMedia[1]),
+      safeSegment(templateMedia[2]),
+      mime,
+      new Uint8Array(bytes),
+    );
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
+
+  const template = pathname.match(/^\/api\/templates\/([\w-]+)$/);
+  if (template) {
+    if (req.method === "PUT") {
+      const body = (await readJson(req)) as { name?: unknown; slidePoints?: unknown; slides?: unknown } | null;
+      sendJson(res, 200, await designs.updateTemplate(safeSegment(template[1]), body));
+      return true;
+    }
+    if (req.method === "DELETE") {
+      await designs.deleteTemplate(safeSegment(template[1]));
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
   }
 
   if (pathname === "/api/telegram") {
@@ -1037,7 +1164,12 @@ const server = createServer((req, res) => {
       if (!handled) await serveStatic(req, res, url.pathname);
     })
     .catch((error: unknown) => {
-      if (error instanceof HttpError || error instanceof TelegramError || error instanceof ApprovalError) {
+      if (
+        error instanceof HttpError ||
+        error instanceof TelegramError ||
+        error instanceof ApprovalError ||
+        error instanceof DesignError
+      ) {
         sendJson(res, error.status, { error: error.message });
         return;
       }
@@ -1075,7 +1207,7 @@ async function shutdown(signal: string): Promise<void> {
   room.stop();
   for (const socket of sockets.clients) socket.close(1001, "server shutting down");
   server.close();
-  await room.flush();
+  await Promise.all([room.flush(), designs.flush()]);
   process.exit(0);
 }
 

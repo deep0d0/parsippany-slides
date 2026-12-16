@@ -56,7 +56,7 @@ const IMAGE_TYPES: Record<string, string> = {
   svg: "image/svg+xml",
 };
 
-export async function saveImage(fileId: string, file: File): Promise<{ src: string; aspect: number }> {
+async function prepareImage(file: File): Promise<{ mime: string; bytes: Uint8Array; aspect: number; name: string }> {
   const mime = imageMime(file);
   if (!mime.startsWith("image/")) throw new Error("Choose a PNG, JPEG, WebP, GIF, or SVG.");
   if (file.size > MAX_MEDIA_BYTES) {
@@ -64,19 +64,39 @@ export async function saveImage(fileId: string, file: File): Promise<{ src: stri
   }
   const bytes = new Uint8Array(await file.arrayBuffer());
   const aspect = await imageAspect(bytes, mime);
-  const name = `${mediaId()}.${extension(file)}`;
-  const sent = await fetch(`/api/files/${fileId}/media/${name}`, {
+  return { mime, bytes, aspect, name: `${mediaId()}.${extension(file)}` };
+}
+
+export async function saveImage(fileId: string, file: File): Promise<{ src: string; aspect: number }> {
+  const prepared = await prepareImage(file);
+  const sent = await fetch(`/api/files/${fileId}/media/${prepared.name}`, {
     method: "PUT",
-    headers: { "Content-Type": mime },
-    body: copyBytes(bytes),
+    headers: { "Content-Type": prepared.mime },
+    body: copyBytes(prepared.bytes),
   });
   if (!sent.ok) {
     const data = (await sent.json()) as { error?: string };
     throw new Error(data.error || "Could not save that image.");
   }
-  const src = `/api/media/${fileId}/${name}`;
+  const src = `/api/media/${fileId}/${prepared.name}`;
   if (!isMediaUrl(src)) throw new Error("Could not save that image.");
-  return { src, aspect };
+  return { src, aspect: prepared.aspect };
+}
+
+export async function saveTemplateImage(templateId: string, file: File): Promise<{ src: string; aspect: number }> {
+  const prepared = await prepareImage(file);
+  const sent = await fetch(`/api/templates/${templateId}/media/${prepared.name}`, {
+    method: "PUT",
+    headers: { "Content-Type": prepared.mime },
+    body: copyBytes(prepared.bytes),
+  });
+  if (!sent.ok) {
+    const data = (await sent.json()) as { error?: string };
+    throw new Error(data.error || "Could not save that image.");
+  }
+  const src = `/api/media/${templateId}/${prepared.name}`;
+  if (!isMediaUrl(src)) throw new Error("Could not save that image.");
+  return { src, aspect: prepared.aspect };
 }
 
 function mediaId(): string {

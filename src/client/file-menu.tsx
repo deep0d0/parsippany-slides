@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { MAX_MEDIA_BYTES, type Slide } from "../shared/types";
 import { DeckLibrary } from "./deck-library";
 import { DownloadPanel } from "./download-panel";
+import { useFonts } from "./fonts";
 import { copyBytes } from "./media";
 import { importPptx } from "./pptx";
 
@@ -29,6 +30,7 @@ export function FileMenu({
   const [download, setDownload] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { families } = useFonts();
 
   useEffect(() => {
     const onPointer = (event: PointerEvent) => {
@@ -50,7 +52,7 @@ export function FileMenu({
     setBusy("Reading PowerPoint");
     setError(null);
     try {
-      const imported = await importPptx(file);
+      const imported = await importPptx(file, families);
       const tooLarge = imported.media.find((item) => item.bytes.byteLength > MAX_MEDIA_BYTES);
       if (tooLarge) {
         throw new Error(
@@ -145,6 +147,26 @@ export function FileMenu({
             }}
           >
             Download slides…
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              window.open("/templates", "_blank", "noopener");
+            }}
+          >
+            Slide templates…
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              window.open("/fonts", "_blank", "noopener");
+            }}
+          >
+            Fonts…
           </button>
         </div>
       ) : null}

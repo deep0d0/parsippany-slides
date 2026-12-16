@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { FONT_FAMILIES, SLIDE_POINTS, isImageBox, type BoxPatch, type ImageFit, type TextBox } from "../shared/types";
 import type { AlignEdge, AlignTarget, DistributeAxis } from "./align";
 import type { FitMode } from "./fit-text";
@@ -9,7 +9,6 @@ export function FormatBar({
   box,
   slidePoints = SLIDE_POINTS,
   selectionCount,
-  onNewSlide,
   onAddBox,
   onAddImage,
   onPatch,
@@ -17,11 +16,12 @@ export function FormatBar({
   onDistribute,
   onFit,
   onImageFit,
+  fonts = FONT_FAMILIES,
+  newSlideControl,
 }: {
   box: TextBox | null;
   slidePoints?: number;
   selectionCount: number;
-  onNewSlide: () => void;
   onAddBox: () => void;
   onAddImage: () => void;
   onPatch: (patch: BoxPatch) => void;
@@ -29,6 +29,8 @@ export function FormatBar({
   onDistribute: (axis: DistributeAxis, target: AlignTarget) => void;
   onFit: (mode: FitMode) => void;
   onImageFit: (fit: ImageFit) => void;
+  fonts?: readonly string[];
+  newSlideControl?: ReactNode;
 }) {
   const image = box ? isImageBox(box) : false;
   const text = image ? null : box;
@@ -38,6 +40,7 @@ export function FormatBar({
   const [sizeDraft, setSizeDraft] = useState<string | null>(null);
   const [alignTarget, setAlignTarget] = useState<AlignTarget>("slide");
   const canDistribute = alignTarget === "slide" ? selectionCount >= 2 : selectionCount >= 3;
+  const fontOptions = text && !fonts.includes(text.fontFamily) ? [text.fontFamily, ...fonts] : fonts;
 
   useEffect(() => {
     setSizeDraft(null);
@@ -52,9 +55,7 @@ export function FormatBar({
   return (
     <div className="ribbon" role="toolbar" aria-label="Slide formatting">
       <div className="ribbon-group">
-        <button type="button" className="tool is-primary" onClick={onNewSlide}>
-          New slide
-        </button>
+        {newSlideControl}
         <button type="button" className="tool" onClick={onAddBox}>
           Text box
         </button>
@@ -71,9 +72,9 @@ export function FormatBar({
             value={text?.fontFamily ?? "Visby CF Extra Bold"}
             onChange={(event) => onPatch({ fontFamily: event.target.value })}
           >
-            {FONT_FAMILIES.map((family) => (
+            {fontOptions.map((family) => (
               <option key={family} value={family}>
-                {family.replace("Visby CF", "Visby")}
+                {family.startsWith("Visby CF") ? family.replace("Visby CF", "Visby") : family}
               </option>
             ))}
           </select>
