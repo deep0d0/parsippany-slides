@@ -20,8 +20,14 @@ import { ensureAttendanceSlide } from "../src/shared/attendance";
 import { reduce, sanitizeSeconds, sanitizeSlides, sanitizeTitle } from "../src/shared/reduce";
 import { ApprovalError, ApprovalService, isHelpVideoFile } from "./approvals";
 import { DesignError, DesignStore } from "./designs";
+import { hostAllowed, parseAllowedHosts, requestHostAllowed } from "./host-guard";
 import { imageUploadProblem, MEDIA_CSP } from "./media-validation";
 import { TelegramError, TelegramService } from "./telegram";
+import {
+  parseAllowedUserIds,
+  parseMaxPendingPerUser,
+  type SubmissionPolicy,
+} from "./telegram-access";
 import {
   DEFAULT_ADVANCE_SECONDS,
   MAX_FONT_BYTES,
@@ -47,6 +53,16 @@ function envPort(): number {
 
 const PORT = envPort();
 const HOST = process.env.HOST || "0.0.0.0";
+
+/** Names this server answers to. Blocks DNS-rebinding pages. Unset leaves the check off. */
+const ALLOWED_HOSTS = parseAllowedHosts(process.env.ALLOWED_HOSTS);
+
+const allowedUsers = parseAllowedUserIds(process.env.TELEGRAM_ALLOWED_USER_IDS);
+/** Who may send slides through the bot. Unset leaves the bot open to anyone who finds it. */
+const SUBMISSION_POLICY: SubmissionPolicy = {
+  allowedUserIds: allowedUsers.ids,
+  maxPendingPerUser: parseMaxPendingPerUser(process.env.TELEGRAM_MAX_PENDING_PER_USER),
+};
 
 const here = dirname(fileURLToPath(import.meta.url));
 const projectRoot = resolve(here, "..");
@@ -184,7 +200,8 @@ class Room {
     saveSharedMedia: (bytes, extension) => this.saveSharedMedia(bytes, extension),
     addSubmissionSlide: (src) => this.addSubmissionSlide(src),
     loadHelpVideo: (filename) => this.loadHelpVideo(filename),
-  });
+    deleteSharedMedia: (src) => this.deleteSharedMedia(src),
+  }, SUBMISSION_POLICY);
   private readonly sockets = new Set<WebSocket>();
   private readonly altSockets = new Set<WebSocket>();
   private readonly living = new Set<WebSocket>();
@@ -390,6 +407,13 @@ class Room {
     const name = `telegram-${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}.${safeExtension}`;
     await writeAtomic(join(directory, name), bytes);
     return `/media/${name}`;
+  }
+
+  /** Delete a Telegram submission image that was rejected or aged out of the queue. */
+  async deleteSharedMedia(src: string): Promise<void> {
+    const match = /^\/media\/([\w.-]+)$/.exec(src);
+    if (!match) return;
+    await rm(join(MEDIA_DIR, "_shared", safeSegment(match[1])), { force: true });
   }
 
   /** Add an accepted Telegram image as a full-slide background at the end of the deck. */
@@ -1223,6 +1247,10 @@ const server = createServer((req, res) => {
   res.setHeader("Referrer-Policy", "same-origin");
   res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
   const url = parseRequestUrl(req);
+  if (!requestHostAllowed(req.headers.host, url.pathname, ALLOWED_HOSTS)) {
+    sendJson(res, 421, { error: "Unknown host name." });
+    return;
+  }
   if (
     req.method &&
     !["GET", "HEAD", "OPTIONS"].includes(req.method) &&
@@ -1259,6 +1287,11 @@ server.on("upgrade", (req, socket, head) => {
     socket.destroy();
     return;
   }
+  if (!hostAllowed(req.headers.host, ALLOWED_HOSTS)) {
+    socket.write("HTTP/1.1 421 Misdirected Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    socket.destroy();
+    return;
+  }
   if (!sameOrigin(req)) {
     socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     socket.destroy();
@@ -1276,6 +1309,19 @@ server.listen(PORT, HOST, () => {
   console.log(`slides: dist ${DIST_DIR}`);
   console.log(`slides: data ${DATA_DIR}`);
   console.log(`slides: archive ${SLIDES_ARCHIVE_DIR}`);
+  if (ALLOWED_HOSTS) {
+    console.log(`slides: only answering to hosts: ${[...ALLOWED_HOSTS].join(", ") || "(loopback only)"}`);
+  } else {
+    console.warn("slides: WARNING: ALLOWED_HOSTS is not set, so DNS-rebinding protection is off.");
+  }
+  if (allowedUsers.ids) {
+    console.log(`slides: Telegram submissions limited to ${allowedUsers.ids.size} approved user ID(s).`);
+  } else {
+    console.warn("slides: WARNING: TELEGRAM_ALLOWED_USER_IDS is not set, so anyone who finds the bot can submit slides.");
+  }
+  if (allowedUsers.ignored.length > 0) {
+    console.warn(`slides: ignored invalid TELEGRAM_ALLOWED_USER_IDS entries: ${allowedUsers.ignored.join(", ")}`);
+  }
 });
 
 async function shutdown(signal: string): Promise<void> {

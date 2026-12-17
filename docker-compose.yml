@@ -11,6 +11,12 @@ services:
       PUID: "99"
       PGID: "100"
       SLIDES_ARCHIVE_DIR: /slides
+      # Names people type to reach the app (comma separated). Blocks DNS-rebinding pages.
+      # ALLOWED_HOSTS: "slides.mandir.local,192.168.10.20"
+      # Telegram user IDs allowed to send slides (comma separated). Unset = anyone.
+      # TELEGRAM_ALLOWED_USER_IDS: "123456789,987654321"
+      # Most slides one person can have waiting for review (1 to 50). Default: 5.
+      # TELEGRAM_MAX_PENDING_PER_USER: "5"
     volumes:
       # On unRAID, change this to /mnt/user/appdata/parsippany-slides
       - ./appdata:/data

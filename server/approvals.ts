@@ -9,6 +9,7 @@ import type {
   TelegramSendOptions,
   TelegramService,
 } from "./telegram";
+import { OPEN_POLICY, senderAllowed, type SubmissionPolicy } from "./telegram-access";
 
 /** The welcome, laid out for Telegram's HTML parse mode. */
 export const SUBMISSION_GREETING_HTML = [
@@ -79,6 +80,10 @@ const DOWNLOAD_FAILED = "I could not download that file. Please try sending it a
 const SAVE_FAILED = "I could not save that file. Please try sending it again.";
 const QUEUE_FULL =
   "The review queue is full right now. Please try again after the AV team has reviewed some slides.";
+const USER_LIMIT =
+  "You already have several slides waiting for review. Please wait until the AV team has reviewed them, then send more.";
+const denied = (userId: number | undefined) =>
+  `This bot only accepts slides from approved volunteers.${userId ? ` Your Telegram ID is ${userId}.` : ""} Please send that number to the slide team to be added.`;
 const NOTIFY_FAILED =
   "The review was saved, but Telegram could not notify the submitter. You may need to contact them directly.";
 
@@ -91,6 +96,8 @@ type ApprovalHost = {
   saveSharedMedia: (bytes: Uint8Array, extension: string) => Promise<string>;
   addSubmissionSlide: (src: string) => Promise<string>;
   loadHelpVideo: (filename: string) => Promise<Uint8Array | null>;
+  /** Remove a stored submission image that no slide uses. */
+  deleteSharedMedia: (src: string) => Promise<void>;
 };
 
 type StoredSubmission = {
@@ -168,18 +175,32 @@ function isMessageId(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value > 0;
 }
 
+type BotUser = { id?: number; is_bot?: boolean } | undefined;
+
+function isPrivatePerson(chatType: string | undefined, from: BotUser): boolean {
+  return chatType === "private" && !from?.is_bot;
+}
+
+function mayUseBot(chatType: string | undefined, from: BotUser, policy: SubmissionPolicy): boolean {
+  return isPrivatePerson(chatType, from) && senderAllowed(from?.id, policy.allowedUserIds);
+}
+
 export class ApprovalService {
   private entries: StoredSubmission[] = [];
   private saveQueue: Promise<void> = Promise.resolve();
   private loaded = false;
   private readonly reviewing = new Set<string>();
   private readonly notifying = new Set<string>();
+  private readonly cleanupTasks = new Set<Promise<void>>();
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When each refused person was last told, so strangers cannot make the bot chatty. */
+  private readonly deniedAt = new Map<string, number>();
 
   constructor(
     private readonly file: string,
     private readonly telegram: TelegramService,
     private readonly host: ApprovalHost,
+    private readonly policy: SubmissionPolicy = OPEN_POLICY,
   ) {}
 
   async load(): Promise<void> {
@@ -216,6 +237,9 @@ export class ApprovalService {
       // No submissions yet.
     }
     this.loaded = true;
+    // Rejected images are not needed again. Clear any left from earlier versions.
+    const stale = this.entries.filter((entry) => entry.status === "trashed");
+    if (stale.length > 0) void this.discardEntries(stale);
     if (this.entries.some((entry) => entry.status !== "pending" && entry.notificationState === "pending")) {
       this.retryTimer = setTimeout(() => {
         this.retryTimer = null;
@@ -244,6 +268,11 @@ export class ApprovalService {
   async ingest(message: TelegramIncomingMessage): Promise<void> {
     if (!this.loaded) return;
     const chatId = String(message.chat.id);
+    // Slides come from one person talking to the bot. Ignore groups and other bots.
+    if (!mayUseBot(message.chat.type, message.from, this.policy)) {
+      if (isPrivatePerson(message.chat.type, message.from)) await this.refuse(chatId, message.from?.id);
+      return;
+    }
     const text = message.text?.trim() ?? "";
     if (START_OVER_PATTERN.test(text) || /^\/start(?:@\w+)?(?:\s|$)/i.test(text)) {
       await this.welcome(chatId);
@@ -259,7 +288,12 @@ export class ApprovalService {
     if (this.entries.some((entry) => entry.chatId === chatId && entry.messageId === message.message_id)) {
       return;
     }
-    if (this.entries.filter((entry) => entry.status === "pending").length >= MAX_PENDING) {
+    const waiting = this.entries.filter((entry) => entry.status === "pending");
+    if (waiting.filter((entry) => entry.chatId === chatId).length >= this.policy.maxPendingPerUser) {
+      await this.reply(chatId, USER_LIMIT);
+      return;
+    }
+    if (waiting.length >= MAX_PENDING) {
       await this.reply(chatId, QUEUE_FULL);
       return;
     }
@@ -310,7 +344,7 @@ export class ApprovalService {
       messageId: message.message_id,
       ...(message.caption?.trim() ? { caption: message.caption.trim().slice(0, 1_000) } : {}),
     });
-    this.trim();
+    const discarded = this.trim();
     try {
       await this.persist();
     } catch (error) {
@@ -318,6 +352,7 @@ export class ApprovalService {
       await this.reply(chatId, SAVE_FAILED);
       return;
     }
+    await this.discardEntries(discarded);
     await this.replyHtml(chatId, SUBMISSION_RECEIVED_HTML, {
       keyboard: [[START_OVER_BUTTON]],
     });
@@ -335,6 +370,8 @@ export class ApprovalService {
       );
     }
     if (!chatId || !help) return;
+    // Ignore help taps from group chats, bots, and people not on the allow-list.
+    if (!mayUseBot(query.message?.chat.type, query.from, this.policy)) return;
 
     let bytes: Uint8Array | null = null;
     try {
@@ -373,25 +410,24 @@ export class ApprovalService {
       if (action !== "approve" && action !== "trash") throw new ApprovalError("Choose accept or trash.", 400);
 
       const finalStatus: ApprovalStatus = action === "approve" ? "approved" : "trashed";
-      if (entry.status === finalStatus) {
+      if (entry.status !== "pending") {
         // A retry after a lost response or a queue write failure should not add
         // a second slide or send a second notification.
-        const warning = entry.notificationState === "sent" ? undefined : await this.notifyEntry(entry);
-        return { ok: true, status: entry.status, ...(warning ? { warning } : {}) };
-      }
-      if (entry.status !== "pending") throw new ApprovalError("That submission has already been reviewed.", 409);
-
-      if (action === "approve") {
-        entry.slideId = await this.host.addSubmissionSlide(entry.src);
-        entry.status = "approved";
+        if (entry.status !== finalStatus) throw new ApprovalError("That submission has already been reviewed.", 409);
       } else {
-        entry.status = "trashed";
+        if (action === "approve") {
+          entry.slideId = await this.host.addSubmissionSlide(entry.src);
+          entry.status = "approved";
+        } else {
+          entry.status = "trashed";
+        }
+        entry.reviewedAt = Date.now();
+        entry.notifyError = undefined;
+        entry.notificationState = "pending";
+        await this.persist();
       }
-      entry.reviewedAt = Date.now();
-      entry.notifyError = undefined;
-      entry.notificationState = "pending";
-      await this.persist();
-      const warning = await this.notifyEntry(entry);
+      if (entry.status === "trashed") await this.discardEntries([entry]);
+      const warning = entry.notificationState === "sent" ? undefined : await this.notifyEntry(entry);
       return { ok: true, status: entry.status, ...(warning ? { warning } : {}) };
     } finally {
       this.reviewing.delete(id);
@@ -409,6 +445,7 @@ export class ApprovalService {
 
   async flush(): Promise<void> {
     await this.saveQueue;
+    while (this.cleanupTasks.size > 0) await Promise.all([...this.cleanupTasks]);
   }
 
   private view(entry: StoredSubmission): ApprovalSubmission {
@@ -464,14 +501,49 @@ export class ApprovalService {
     }
   }
 
-  private trim(): void {
+  /** Drop old reviewed entries and return the rejected images that can be deleted. */
+  private trim(): StoredSubmission[] {
+    const discarded: StoredSubmission[] = [];
     while (this.entries.length > MAX_ENTRIES) {
       const index = this.entries.findIndex(
         (entry) => entry.status !== "pending" && entry.notificationState !== "pending",
       );
-      if (index === -1) return;
-      this.entries.splice(index, 1);
+      if (index === -1) break;
+      const [removed] = this.entries.splice(index, 1);
+      // An approved image belongs to a slide now. Anything else is safe to delete.
+      if (removed.status !== "approved") discarded.push(removed);
     }
+    return discarded;
+  }
+
+  /** Delete submission images and track completion so shutdown can wait for them. */
+  private discardEntries(entries: StoredSubmission[]): Promise<void> {
+    const tasks = entries.map((entry) => {
+      const task = this.discardMedia(entry).finally(() => this.cleanupTasks.delete(task));
+      this.cleanupTasks.add(task);
+      return task;
+    });
+    return Promise.all(tasks).then(() => undefined);
+  }
+
+  /** Delete a rejected or expired submission image. A failure only leaves a file behind. */
+  private async discardMedia(entry: StoredSubmission): Promise<void> {
+    try {
+      await this.host.deleteSharedMedia(entry.src);
+    } catch (error) {
+      console.warn(
+        `approvals: could not delete ${entry.src}: ${error instanceof Error ? error.message : "unknown error"}`,
+      );
+    }
+  }
+
+  /** Tell a person who is not on the list how to get added, at most once an hour. */
+  private async refuse(chatId: string, userId: number | undefined): Promise<void> {
+    const now = Date.now();
+    const last = this.deniedAt.get(chatId) ?? 0;
+    if (now - last < 3_600_000) return;
+    if (this.deniedAt.size > 1_000) this.deniedAt.clear();
+    if (await this.send(chatId, denied(userId), {})) this.deniedAt.set(chatId, now);
   }
 
   private async reply(chatId: string, message: string): Promise<void> {
@@ -486,11 +558,13 @@ export class ApprovalService {
     await this.send(chatId, message, { html: true, ...options });
   }
 
-  private async send(chatId: string, message: string, options: TelegramSendOptions): Promise<void> {
+  private async send(chatId: string, message: string, options: TelegramSendOptions): Promise<boolean> {
     try {
       await this.telegram.sendMessage(chatId, message, options);
+      return true;
     } catch (error) {
       console.warn(`approvals: could not message ${chatId}: ${error instanceof Error ? error.message : "unknown error"}`);
+      return false;
     }
   }
 

@@ -187,6 +187,47 @@ re-enter the token after restoring a backup. To move an existing channel connect
 `telegram.json` too; re-entering only the token makes the new install send a new post because
 the stored message ID is missing.
 
+## Security
+
+The app has no login and is built for a trusted LAN. These settings and habits keep that safe.
+
+**Settings to turn on**
+
+1. **`ALLOWED_HOSTS`**: set it to the names and IPs people use to reach the app. Without it, a
+   malicious web page opened by someone on the LAN can use DNS rebinding to make their browser
+   edit slides, because the same-origin check alone cannot tell that apart from normal use.
+   If you use a reverse proxy, include the name the proxy sends in the `Host` header.
+2. **`TELEGRAM_ALLOWED_USER_IDS`**: list the Telegram IDs of approved volunteers. Anyone else
+   who messages the bot is told their own ID (at most once an hour) so they can send it to you,
+   and nothing from them is stored. Add the IDs, then restart the container.
+3. **BotFather**: turn off **Allow Groups** for the bot. The server also ignores group chats.
+
+**What the app already does**
+
+- Submissions are held for review. Only the web page at `/approvals` can approve them; Telegram
+  buttons cannot.
+- Each person can have at most `TELEGRAM_MAX_PENDING_PER_USER` slides waiting. The whole queue
+  holds 100.
+- Rejected images are deleted right away. Images from old submissions that are dropped from the
+  queue are deleted too. Approved images stay because slides use them.
+- Image uploads are checked by extension, declared type, and file signature. Active SVG is
+  rejected, and media is served with a sandbox policy.
+- The bot token is stored with mode `600`, never sent to the browser, and never committed.
+
+**Still on you**
+
+- Keep the app on a network that only trusted devices and volunteers can reach, not the admin
+  VLAN, and firewall the port to that network. Anyone who can reach the app can edit slides,
+  change the Telegram connection, and approve submissions.
+- Add a login in front of the editor, `/approvals`, and `/api/telegram` (a reverse proxy with
+  basic auth works) if the network is shared.
+- Use TLS through a reverse proxy if the network is not fully trusted. Traffic is plain HTTP.
+- Rotate the bot token in BotFather if it may have been exposed, and keep `data/` out of git.
+- Run `npm test` after changing the server. It covers the host check, the Telegram allow-list,
+  the per-person limit, and image cleanup.
+
+To report a problem, contact the AV team directly rather than opening a public issue.
+
 ## Run it locally
 
 Needs Node 20 or newer.
@@ -219,6 +260,9 @@ npm run dev          # client on :5173, proxies /api to :8080
 | `SLIDES_ARCHIVE_DIR` | `DATA_DIR` | Decks, media, templates, fonts, and the deck-library index. Mount this on the share. |
 | `DIST_DIR` | `./dist` | Built client. |
 | `API_ORIGIN` | `http://127.0.0.1:8080` | Dev only: where Vite proxies `/api`. |
+| `ALLOWED_HOSTS` | unset | Comma-separated names or IPs the app answers to, such as `slides.mandir.local,192.168.10.20`. Any other `Host` header gets HTTP 421. Loopback is only allowed for `/api/health`. Unset turns the check off and logs a warning. |
+| `TELEGRAM_ALLOWED_USER_IDS` | unset | Comma-separated Telegram user IDs allowed to submit slides. Unset lets anyone who finds the bot submit and logs a warning. A value with no valid ID locks the bot for everyone. |
+| `TELEGRAM_MAX_PENDING_PER_USER` | `5` | Most slides one person can have waiting for review (1 to 50). |
 
 ## Data
 
@@ -348,6 +392,9 @@ changes (some unassigned devices or network mounts), set **PUID** and **PGID** t
 template so the container runs as root.
 
 ### Networking notes
+
+- Set **Allowed hosts** in the template to the names and IPs people use, and keep the app on
+  its own VLAN or SSID. See [Security](#security).
 
 - The app has no login. Keep it on the LAN, or put it behind a reverse proxy with its own
   authentication before exposing it to the internet.
