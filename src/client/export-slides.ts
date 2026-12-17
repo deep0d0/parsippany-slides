@@ -2,6 +2,7 @@ import JSZip from "jszip";
 import {
   SLIDE_ASPECT,
   SLIDE_BACKGROUND,
+  clampLineStroke,
   fontStyleKeyword,
   isImageBox,
   isShapeBox,
@@ -186,6 +187,17 @@ function drawShape(ctx: CanvasRenderingContext2D, box: TextBox): void {
   const shape = box.shape;
   ctx.save();
   ctx.globalAlpha = box.opacity ?? 1;
+  if (shape === "line") {
+    ctx.strokeStyle = box.color;
+    ctx.lineWidth = clampLineStroke(box.strokeWidth) * HEIGHT;
+    ctx.lineCap = "butt";
+    ctx.beginPath();
+    ctx.moveTo(x, y + h / 2);
+    ctx.lineTo(x + w, y + h / 2);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
   ctx.fillStyle = box.color;
   ctx.beginPath();
   if (shape === "ellipse") {

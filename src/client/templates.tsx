@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { applyBoxPatch } from "../shared/reduce";
 import {
+  MAX_BOXES_PER_SLIDE,
   MAX_MEDIA_BYTES,
   SLIDE_BACKGROUND,
   SLIDE_POINTS,
@@ -14,13 +15,20 @@ import {
   type SlideTemplate,
   type TemplateLibrary,
   type TemplateSlide,
+  type TextBox,
 } from "../shared/types";
 import { alignFrames, distributeFrames, type AlignEdge, type AlignTarget, type DistributeAxis } from "./align";
+import { ContextMenu, type MenuItem } from "./context-menu";
 import { fitBox, type FitMode } from "./fit-text";
 import { FormatBar, ShapeControls } from "./format-bar";
 import { useFonts } from "./fonts";
-import { imageBox, nativeImageFrame, newId, shapeBox, textBox } from "./ids";
+import { duplicateBoxes, imageBox, nativeImageFrame, newId, shapeBox, textBox } from "./ids";
 import { LayersPanel } from "./layers";
+import {
+  expandSelectionWithGroups,
+  selectionAfterClick,
+  selectionAfterRange,
+} from "./selection";
 import { copyBytes, saveTemplateImage } from "./media";
 import { importPptx } from "./pptx";
 import { SlideView } from "./slide-view";
@@ -34,7 +42,6 @@ import {
 } from "./template-utils";
 
 const MAX_STYLES = 60;
-const MAX_BOXES = 40;
 
 function previewSlide(style: TemplateSlide): Slide {
   return {
@@ -88,6 +95,7 @@ export function TemplatesPage() {
   const [selectedStyleId, setSelectedStyleId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ boxId: string; x: number; y: number } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -112,6 +120,7 @@ export function TemplatesPage() {
     setSelectedStyleId(template.slides[0]?.id ?? null);
     setSelectedIds([]);
     setEditingId(null);
+    setMenu(null);
     setConfirmTemplateDelete(false);
     setError("");
     setNotice("");
@@ -124,6 +133,7 @@ export function TemplatesPage() {
     setSelectedStyleId(null);
     setSelectedIds([]);
     setEditingId(null);
+    setMenu(null);
     setConfirmTemplateDelete(false);
   }
 
@@ -187,11 +197,15 @@ export function TemplatesPage() {
       setEditingId(null);
       return;
     }
-    setSelectedIds((current) => {
-      if (!shift) return [boxId];
-      return current.includes(boxId) ? current.filter((id) => id !== boxId) : [...current, boxId];
-    });
+    const boxes = activeStyle?.boxes ?? [];
+    setSelectedIds((current) => selectionAfterClick(boxes, current, boxId, shift));
     if (!shift && boxId !== editingId) setEditingId(null);
+  };
+
+  const selectRange = (boxIds: string[]) => {
+    if (!boxIds.length) return;
+    setSelectedIds(selectionAfterRange(activeStyle?.boxes ?? [], boxIds));
+    setEditingId(null);
   };
 
   const patchBoxes = (patch: BoxPatch) => {
@@ -246,6 +260,7 @@ export function TemplatesPage() {
       if (event.key === "Escape") {
         setSelectedIds([]);
         setEditingId(null);
+        setMenu(null);
       }
       if ((event.key === "Backspace" || event.key === "Delete") && !typing && selectedIds.length) {
         event.preventDefault();
@@ -508,6 +523,7 @@ export function TemplatesPage() {
     setSelectedStyleId(styleId);
     setSelectedIds([]);
     setEditingId(null);
+    setMenu(null);
   };
 
   const addBlankStyle = () => {
@@ -551,8 +567,8 @@ export function TemplatesPage() {
 
   const addText = () => {
     if (!activeStyle) return;
-    if (activeStyle.boxes.length >= MAX_BOXES) {
-      setError(`A slide style can have at most ${MAX_BOXES} objects.`);
+    if (activeStyle.boxes.length >= MAX_BOXES_PER_SLIDE) {
+      setError(`A slide style can have at most ${MAX_BOXES_PER_SLIDE} objects.`);
       return;
     }
     setError("");
@@ -566,8 +582,8 @@ export function TemplatesPage() {
 
   const addShape = (shape: ShapeKind, cornerRadius: number) => {
     if (!activeStyle) return;
-    if (activeStyle.boxes.length >= MAX_BOXES) {
-      setError(`A slide style can have at most ${MAX_BOXES} objects.`);
+    if (activeStyle.boxes.length >= MAX_BOXES_PER_SLIDE) {
+      setError(`A slide style can have at most ${MAX_BOXES_PER_SLIDE} objects.`);
       return;
     }
     setError("");
@@ -579,10 +595,49 @@ export function TemplatesPage() {
     setEditingId(null);
   };
 
+  const addCopies = (copies: TextBox[]) => {
+    if (!activeStyle || !copies.length) return;
+    if (activeStyle.boxes.length + copies.length > MAX_BOXES_PER_SLIDE) return;
+    const styleId = activeStyle.id;
+    editStyleById(styleId, (style) => {
+      style.boxes.push(...copies);
+    });
+    setSelectedIds(copies.map((box) => box.id));
+    setEditingId(null);
+  };
+
+  const copyBoxes = (sources: TextBox[]) => {
+    const chosen = sources.filter((item) => !item.locked);
+    if (!chosen.length) return;
+    addCopies(duplicateBoxes(chosen));
+  };
+
+  const groupSelected = (sources: TextBox[]) => {
+    const chosen = sources.filter((item) => !item.locked);
+    if (chosen.length < 2) return;
+    const groupId = newId("g");
+    const ids = new Set(chosen.map((item) => item.id));
+    editStyle((style) => {
+      for (const box of style.boxes) {
+        if (ids.has(box.id) && !box.locked) box.groupId = groupId;
+      }
+    });
+  };
+
+  const ungroupSelected = (sources: TextBox[]) => {
+    const ids = new Set(sources.filter((item) => item.groupId && !item.locked).map((item) => item.id));
+    if (!ids.size) return;
+    editStyle((style) => {
+      for (const box of style.boxes) {
+        if (ids.has(box.id) && !box.locked) delete box.groupId;
+      }
+    });
+  };
+
   const addImage = async (file: File) => {
     if (!draft || !activeStyle) return;
-    if (activeStyle.boxes.length >= MAX_BOXES) {
-      setError(`A slide style can have at most ${MAX_BOXES} objects.`);
+    if (activeStyle.boxes.length >= MAX_BOXES_PER_SLIDE) {
+      setError(`A slide style can have at most ${MAX_BOXES_PER_SLIDE} objects.`);
       if (imagePickerRef.current) imagePickerRef.current.value = "";
       return;
     }
@@ -654,6 +709,47 @@ export function TemplatesPage() {
         }
       }
     });
+  };
+
+  const menuItems = (): MenuItem[] => {
+    if (!menu || !activeStyle) return [];
+    const target = activeStyle.boxes.find((item) => item.id === menu.boxId) ?? activeBox;
+    const ids = target
+      ? selectedIds.includes(target.id)
+        ? expandSelectionWithGroups(activeStyle.boxes, selectedIds, target.id)
+        : expandSelectionWithGroups(activeStyle.boxes, [target.id], target.id)
+      : [];
+    const chosen = activeStyle.boxes.filter((item) => ids.includes(item.id));
+    const anyLocked = chosen.some((item) => item.locked);
+    const groupIds = new Set(
+      chosen.map((item) => item.groupId).filter((value): value is string => Boolean(value)),
+    );
+    const allSameGroup =
+      chosen.length > 1 && groupIds.size === 1 && chosen.every((item) => Boolean(item.groupId));
+    const hasGroup = groupIds.size > 0;
+    const room = MAX_BOXES_PER_SLIDE - activeStyle.boxes.length;
+    const items: MenuItem[] = [
+      {
+        label: "Duplicate",
+        disabled: !target || anyLocked || chosen.length > room,
+        onSelect: () => copyBoxes(chosen),
+      },
+      {
+        label: "Group",
+        disabled: chosen.length < 2 || anyLocked || allSameGroup,
+        onSelect: () => groupSelected(chosen),
+      },
+    ];
+    if (hasGroup) {
+      items.push({ label: "Ungroup", disabled: anyLocked, onSelect: () => ungroupSelected(chosen) });
+    }
+    items.push({
+      label: ids.length > 1 ? "Delete boxes" : "Delete",
+      danger: true,
+      disabled: ids.length === 0 || anyLocked,
+      onSelect: deleteSelected,
+    });
+    return items;
   };
 
   if (loading) {
@@ -981,6 +1077,20 @@ export function TemplatesPage() {
                           }
                         });
                       }}
+                      onDuplicate={addCopies}
+                      canDuplicate={(count) =>
+                        activeStyle.boxes.length + count <= MAX_BOXES_PER_SLIDE
+                      }
+                      onContextMenu={(boxId, x, y) => {
+                        if (!boxId) return;
+                        setSelectedIds((current) =>
+                          current.includes(boxId)
+                            ? expandSelectionWithGroups(activeStyle.boxes, current, boxId)
+                            : expandSelectionWithGroups(activeStyle.boxes, [boxId], boxId),
+                        );
+                        if (boxId !== editingId) setEditingId(null);
+                        setMenu({ boxId, x, y });
+                      }}
                     />
                   </div>
                 </main>
@@ -1051,6 +1161,7 @@ export function TemplatesPage() {
                     boxes={activeStyle.boxes}
                     selectedIds={selectedIds}
                     onSelect={selectBox}
+                    onSelectRange={selectRange}
                     onReorder={reorderBoxes}
                   />
 
@@ -1117,6 +1228,7 @@ export function TemplatesPage() {
                     <ShapeControls
                       box={activeBox}
                       locked={Boolean(activeBox.locked)}
+                      slidePoints={draft.slidePoints}
                       onPatch={patchShape}
                     />
                   ) : null}
@@ -1268,6 +1380,9 @@ export function TemplatesPage() {
           )}
         </main>
       </div>
+      {menu ? (
+        <ContextMenu x={menu.x} y={menu.y} items={menuItems()} onClose={() => setMenu(null)} />
+      ) : null}
     </div>
   );
 }

@@ -8,6 +8,7 @@ import {
 import {
   DEFAULT_ADVANCE_SECONDS,
   MAX_ADVANCE_SECONDS,
+  MAX_BOXES_PER_SLIDE,
   MIN_ADVANCE_SECONDS,
   isImageBox,
   isShapeBox,
@@ -32,9 +33,10 @@ import { FormatBar, ShapeControls } from "./format-bar";
 import { useFonts } from "./fonts";
 import { useDeckHistory } from "./history";
 import { LayersPanel } from "./layers";
-import { duplicateSlide, imageBox, nativeImageFrame, newId, shapeBox, textBox } from "./ids";
+import { duplicateBoxes, duplicateSlide, imageBox, newId, nativeImageFrame, shapeBox, textBox } from "./ids";
 import { saveImage } from "./media";
 import { NewSlideMenu } from "./new-slide-menu";
+import { expandSelectionWithGroups, selectionAfterClick, selectionAfterRange } from "./selection";
 import { SlideView } from "./slide-view";
 import { TelegramPanel } from "./telegram-panel";
 import { TidyPanel } from "./tidy-panel";
@@ -170,14 +172,12 @@ export function Editor() {
       }
       if (!typing && accel && event.code === "KeyV" && slide && clipboard.current.length) {
         event.preventDefault();
-        const pasted = clipboard.current.map((item) => {
-          const copy = { ...structuredClone(item), id: newId("b") };
-          if (!event.shiftKey) {
-            copy.x = Math.min(item.x + 0.03, Math.max(0, 1 - item.w));
-            copy.y = Math.min(item.y + 0.03, Math.max(0, 1 - item.h));
-          }
-          return copy;
-        });
+        const pasted = duplicateBoxes(
+          clipboard.current,
+          event.shiftKey ? undefined : { x: 0.03, y: 0.03 },
+        );
+        const room = Math.max(0, MAX_BOXES_PER_SLIDE - slide.boxes.length);
+        if (!pasted.length || pasted.length > room) return;
         for (const item of pasted) send({ type: "addBox", slideId: slide.id, box: item });
         setSelectedIds(pasted.map((item) => item.id));
         setEditingId(null);
@@ -234,11 +234,13 @@ export function Editor() {
       setEditingId(null);
       return;
     }
-    setSelectedIds((current) => {
-      if (!shift) return [boxId];
-      return current.includes(boxId) ? current.filter((item) => item !== boxId) : [...current, boxId];
-    });
+    setSelectedIds((current) => selectionAfterClick(slide.boxes, current, boxId, shift));
     if (!shift && boxId !== editingId) setEditingId(null);
+  };
+  const selectRange = (boxIds: string[]) => {
+    if (!boxIds.length) return;
+    setSelectedIds(selectionAfterRange(slide.boxes, boxIds));
+    setEditingId(null);
   };
   const patchBox = (patch: BoxPatch) => {
     for (const item of slide.boxes) {
@@ -311,43 +313,17 @@ export function Editor() {
     setSelectedIds([]);
     setEditingId(null);
   };
-  const copyBox = (source: TextBox) => {
-    if (source.locked) return;
-    const { id: _ignored, ...rest } = source;
-    delete rest.locked;
-    delete rest.positionLocked;
-    const created = isShapeBox(source)
-      ? {
-          ...structuredClone(rest),
-          id: newId("b"),
-          x: Math.min(source.x + 0.03, Math.max(0, 1 - source.w)),
-          y: Math.min(source.y + 0.03, Math.max(0, 1 - source.h)),
-        } as TextBox
-      : isImageBox(source)
-        ? imageBox(source.src, source.aspect ?? 16 / 9, source.fit)
-        : textBox({
-            ...rest,
-            x: Math.min(source.x + 0.03, Math.max(0, 1 - source.w)),
-            y: Math.min(source.y + 0.03, Math.max(0, 1 - source.h)),
-          });
-    if (isImageBox(created)) {
-      created.x = Math.min(source.x + 0.03, Math.max(0, 1 - source.w));
-      created.y = Math.min(source.y + 0.03, Math.max(0, 1 - source.h));
-      created.w = source.w;
-      created.h = source.h;
-      created.rotation = source.rotation;
-      created.flipX = source.flipX;
-      created.flipY = source.flipY;
-      created.opacity = source.opacity;
-      created.cropTop = source.cropTop;
-      created.cropRight = source.cropRight;
-      created.cropBottom = source.cropBottom;
-      created.cropLeft = source.cropLeft;
-      created.tint = source.tint;
-    }
-    send({ type: "addBox", slideId: slide.id, box: created });
-    setSelectedIds([created.id]);
+  const addCopiedBoxes = (copies: TextBox[]) => {
+    if (!copies.length) return;
+    if (slide.boxes.length + copies.length > MAX_BOXES_PER_SLIDE) return;
+    for (const item of copies) send({ type: "addBox", slideId: slide.id, box: item });
+    setSelectedIds(copies.map((item) => item.id));
     setEditingId(null);
+  };
+  const copyBoxes = (sources: TextBox[]) => {
+    const chosen = sources.filter((item) => !item.locked);
+    if (!chosen.length) return;
+    addCopiedBoxes(duplicateBoxes(chosen));
   };
   const placeImage = (fit: ImageFit) => {
     if (!pendingImage) return;
@@ -466,16 +442,55 @@ export function Editor() {
       ];
     }
     const target = slide.boxes.find((item) => item.id === menu.boxId) ?? box;
-    const ids = target && selectedIds.includes(target.id) ? selectedIds : target ? [target.id] : [];
+    const ids = target
+      ? selectedIds.includes(target.id)
+        ? expandSelectionWithGroups(slide.boxes, selectedIds, target.id)
+        : expandSelectionWithGroups(slide.boxes, [target.id], target.id)
+      : [];
     const selectedBoxes = slide.boxes.filter((item) => ids.includes(item.id));
     const anyLocked = selectedBoxes.some((item) => item.locked);
     const allLocked = selectedBoxes.length > 0 && selectedBoxes.every((item) => item.locked);
     const allPositionLocked =
       selectedBoxes.length > 0 && selectedBoxes.every((item) => item.positionLocked);
     const anyFrameLocked = anyLocked || selectedBoxes.some((item) => item.positionLocked);
+    const groupIds = new Set(
+      selectedBoxes.map((item) => item.groupId).filter((value): value is string => Boolean(value)),
+    );
+    const allSameGroup =
+      selectedBoxes.length > 1 &&
+      groupIds.size === 1 &&
+      selectedBoxes.every((item) => Boolean(item.groupId));
+    const hasGroup = groupIds.size > 0;
+    const room = MAX_BOXES_PER_SLIDE - slide.boxes.length;
     const image = target && isImageBox(target);
+    const groupSelected = () => {
+      const chosen = selectedBoxes.filter((item) => !item.locked);
+      if (chosen.length < 2) return;
+      const groupId = newId("g");
+      for (const item of chosen) {
+        send({ type: "updateBox", slideId: slide.id, boxId: item.id, patch: { groupId } });
+      }
+    };
+    const ungroupSelected = () => {
+      for (const item of selectedBoxes) {
+        if (!item.groupId || item.locked) continue;
+        send({ type: "updateBox", slideId: slide.id, boxId: item.id, patch: { groupId: null } });
+      }
+    };
     return [
-      { label: "Duplicate", disabled: !target || anyLocked, onSelect: () => target && copyBox(target) },
+      {
+        label: "Duplicate",
+        disabled: !target || anyLocked || selectedBoxes.length > room,
+        onSelect: () => copyBoxes(selectedBoxes),
+      },
+      {
+        label: "Group",
+        disabled: selectedBoxes.length < 2 || anyLocked || allSameGroup,
+        onSelect: groupSelected,
+      },
+      ...(hasGroup
+        ? [{ label: "Ungroup", disabled: anyLocked, onSelect: ungroupSelected }]
+        : []),
       {
         label: allPositionLocked ? "Unlock position" : "Lock position",
         disabled: selectedBoxes.length === 0 || anyLocked,
@@ -909,12 +924,18 @@ export function Editor() {
                     setMenu({ kind: "slide", slideId: slide.id, x, y });
                     return;
                   }
-                  setSelectedIds((current) => (current.includes(boxId) ? current : [boxId]));
+                  setSelectedIds((current) =>
+                    current.includes(boxId)
+                      ? expandSelectionWithGroups(slide.boxes, current, boxId)
+                      : expandSelectionWithGroups(slide.boxes, [boxId], boxId),
+                  );
                   if (boxId !== editingId) setEditingId(null);
                   setMenu({ kind: "box", boxId, x, y });
                 }}
                 onEdit={setEditingId}
                 onText={(boxId, text) => send({ type: "text", slideId: slide.id, boxId, text })}
+                onDuplicate={addCopiedBoxes}
+                canDuplicate={(count) => slide.boxes.length + count <= MAX_BOXES_PER_SLIDE}
                 onFrames={(updates) => {
                   for (const update of updates) {
                     send({ type: "updateBox", slideId: slide.id, boxId: update.boxId, patch: update.patch });
@@ -939,6 +960,7 @@ export function Editor() {
                 boxes={slide.boxes}
                 selectedIds={selectedIds}
                 onSelect={selectBox}
+                onSelectRange={selectRange}
                 onReorder={(boxId, toIndex) =>
                   send({ type: "reorderBox", slideId: slide.id, boxId, toIndex })
                 }
@@ -1101,7 +1123,12 @@ export function Editor() {
                 </label>
               ) : null}
               {box && isShapeBox(box) ? (
-                <ShapeControls box={box} locked={Boolean(box.locked)} onPatch={patchShape} />
+                <ShapeControls
+                  box={box}
+                  locked={Boolean(box.locked)}
+                  slidePoints={state.deck.slidePoints}
+                  onPatch={patchShape}
+                />
               ) : null}
               {box && isImageBox(box) ? (
                 <div className="image-controls">
@@ -1246,7 +1273,7 @@ export function Editor() {
               <p className="hint">
                 {attendanceSlide
                   ? "The attendance slide always stays first. You can disable it from the slide menu, but it cannot be deleted."
-                  : "New slide opens a menu with Blank slide and the styles from your default template. Add a text box, image, or shape, then right-click to duplicate or delete. Shift-click selects multiple objects. Shift-drag locks movement to one axis. Ctrl+C copies the selection and Ctrl+Shift+V pastes it in place (⌘ on a Mac)."}
+                  : "New slide opens a menu with Blank slide and the styles from your default template. Add a text box, image, or shape, then right-click to duplicate, group, or delete. Shift-click layers to select a range. Hold Option while dragging to duplicate; add Shift to lock the move to one axis. Ctrl+C copies the selection and Ctrl+Shift+V pastes it in place (⌘ on a Mac)."}
               </p>
               {box && !isImageBox(box) && !isShapeBox(box) ? <p className="font-note">{box.fontFamily}</p> : null}
 

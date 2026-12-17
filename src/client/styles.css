@@ -510,6 +510,10 @@ button:disabled { cursor: default; }
   padding: 0;
 }
 
+.shape-controls .image-slider {
+  grid-template-columns: 64px minmax(0, 1fr) 48px;
+}
+
 .shape-field,
 .shape-fill {
   display: grid;
@@ -863,6 +867,12 @@ button:disabled { cursor: default; }
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.layer-group {
+  display: flex;
+  flex: none;
+  color: var(--muted);
 }
 
 .layer-lock {
@@ -1235,6 +1245,10 @@ body.is-reordering-slide {
 .slide.is-editable .line.is-position-locked.is-shape { cursor: default; }
 
 .line.is-selected { overflow: visible; }
+.line.is-ghost {
+  z-index: 3;
+  pointer-events: none;
+}
 
 .slide.is-editable .line:not(.is-editing),
 .slide.is-editable .line:not(.is-editing) .line-text {
@@ -1269,6 +1283,17 @@ body.is-reordering-slide {
 
 .slide.is-editable .line.is-selected {
   box-shadow: inset 0 0 0 1.5px var(--brass);
+}
+
+.selection-box {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+  box-shadow: 0 0 0 1.5px var(--brass);
+}
+
+.selection-box .handle {
+  pointer-events: auto;
 }
 
 .handle {

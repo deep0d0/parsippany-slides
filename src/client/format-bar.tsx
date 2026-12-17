@@ -12,9 +12,15 @@ import {
 import {
   FONT_FAMILIES,
   FONT_WEIGHT_OPTIONS,
+  LINE_STROKE_MAX,
+  LINE_STROKE_MAX_POINTS,
+  LINE_STROKE_MIN_POINTS,
+  SHAPE_KINDS,
+  SHAPE_LABELS,
   SLIDE_POINTS,
   fontWeightLabel,
   isImageBox,
+  clampLineStroke,
   isShapeBox,
   isShapeKind,
   variableWeightRange,
@@ -43,6 +49,7 @@ const INSERT_SHAPES: { id: string; label: string; shape: ShapeKind; rounded: boo
   { id: "triangle", label: "Triangle", shape: "triangle", rounded: false, cornerRadius: 0 },
   { id: "diamond", label: "Diamond", shape: "diamond", rounded: false, cornerRadius: 0 },
   { id: "arrow", label: "Arrow", shape: "arrow", rounded: false, cornerRadius: 0 },
+  { id: "line", label: "Line", shape: "line", rounded: false, cornerRadius: 0 },
 ];
 
 export function FormatBar({
@@ -115,7 +122,11 @@ export function FormatBar({
   const currentWeight = text?.fontWeight ?? 400;
   const showWeight = Boolean(text && (weightRange || currentWeight !== 400));
   const color = shapeBox ? shapeBox.color : (text?.color ?? "#FFFFFF");
-  const colorLabel = shapeBox ? "Shape fill color" : "Text color";
+  const colorLabel = shapeBox
+    ? shapeBox.shape === "line"
+      ? "Line color"
+      : "Shape fill color"
+    : "Text color";
   const baseWeights = FONT_WEIGHT_OPTIONS.filter(
     (option) => !weightRange || (option.value >= weightRange[0] && option.value <= weightRange[1]),
   );
@@ -189,7 +200,9 @@ export function FormatBar({
           ref={colorMenuRef}
           style={colorStyle}
         >
-          <p className="overflow-heading">{shapeBox ? "Shape fill" : "Text color"}</p>
+          <p className="overflow-heading">
+            {shapeBox ? (shapeBox.shape === "line" ? "Line color" : "Shape fill") : "Text color"}
+          </p>
           <div className="color-swatches">
             {SWATCHES.map((swatch) => (
               <button
@@ -293,11 +306,11 @@ export function FormatBar({
                 if (isShapeKind(event.target.value)) onShapePatch({ shape: event.target.value });
               }}
             >
-              <option value="rect">Rectangle</option>
-              <option value="ellipse">Ellipse</option>
-              <option value="triangle">Triangle</option>
-              <option value="diamond">Diamond</option>
-              <option value="arrow">Arrow</option>
+              {SHAPE_KINDS.map((kind) => (
+                <option key={kind} value={kind}>
+                  {SHAPE_LABELS[kind]}
+                </option>
+              ))}
             </select>
           </label>
           {colorControl}
@@ -576,10 +589,12 @@ export function FormatBar({
 export function ShapeControls({
   box,
   locked,
+  slidePoints = SLIDE_POINTS,
   onPatch,
 }: {
   box: TextBox;
   locked: boolean;
+  slidePoints?: number;
   onPatch: (patch: BoxPatch) => void;
 }) {
   const shape = isShapeBox(box) ? box.shape : "rect";
@@ -587,6 +602,12 @@ export function ShapeControls({
   const validColor = /^#[0-9a-fA-F]{6}$/.test(color) ? color : "#E4C27A";
   const opacity = box.opacity ?? 1;
   const roundness = Math.round((box.cornerRadius ?? 0) * 200);
+  const minThickness = Math.max(1, Math.round(LINE_STROKE_MIN_POINTS * (slidePoints / SLIDE_POINTS)));
+  const maxThickness = Math.max(minThickness + 1, Math.round(LINE_STROKE_MAX * slidePoints));
+  const thickness = Math.max(
+    minThickness,
+    Math.min(maxThickness, Math.round(clampLineStroke(box.strokeWidth) * slidePoints)),
+  );
   return (
     <div className="image-controls shape-controls">
       <div className="image-controls-head">
@@ -602,15 +623,15 @@ export function ShapeControls({
             if (isShapeKind(event.target.value)) onPatch({ shape: event.target.value });
           }}
         >
-          <option value="rect">Rectangle</option>
-          <option value="ellipse">Ellipse</option>
-          <option value="triangle">Triangle</option>
-          <option value="diamond">Diamond</option>
-          <option value="arrow">Arrow</option>
+          {SHAPE_KINDS.map((kind) => (
+            <option key={kind} value={kind}>
+              {SHAPE_LABELS[kind]}
+            </option>
+          ))}
         </select>
       </label>
       <div className="shape-fill">
-        <span>Fill</span>
+        <span>{shape === "line" ? "Line color" : "Fill"}</span>
         <div className="color-swatches shape-swatches">
           {SWATCHES.map((swatch) => (
             <button
@@ -638,6 +659,24 @@ export function ShapeControls({
           <code>{validColor.toUpperCase()}</code>
         </label>
       </div>
+      {shape === "line" ? (
+        <label className="image-slider">
+          <span>Thickness</span>
+          <input
+            type="range"
+            aria-label="Line thickness"
+            min={minThickness}
+            max={maxThickness}
+            step={1}
+            disabled={locked}
+            value={thickness}
+            onChange={(event) =>
+              onPatch({ strokeWidth: Number(event.currentTarget.value) / slidePoints })
+            }
+          />
+          <output>{thickness} pt</output>
+        </label>
+      ) : null}
       {shape === "rect" ? (
         <label className="image-slider">
           <span>Roundness</span>
@@ -808,6 +847,19 @@ function ShapeIcon({ shape, rounded = false }: { shape: ShapeKind; rounded?: boo
   else if (shape === "diamond") art = <polygon points="9,1.5 16.5,9 9,16.5 1.5,9" {...fill} />;
   else if (shape === "arrow") {
     art = <polygon points="1.5,6 9.5,6 9.5,2.5 16.5,9 9.5,15.5 9.5,12 1.5,12" {...fill} />;
+  } else if (shape === "line") {
+    art = (
+      <line
+        x1="1.5"
+        y1="9"
+        x2="16.5"
+        y2="9"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+      />
+    );
   } else art = <rect x="1.5" y="3.5" width="15" height="11" rx={rounded ? 3.5 : 1.2} {...fill} />;
   return (
     <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">

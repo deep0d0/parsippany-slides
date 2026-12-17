@@ -1,4 +1,5 @@
 import {
+  LINE_STROKE_DEFAULT,
   SLIDE_ASPECT,
   SLIDE_POINTS,
   shapeLabel,
@@ -87,7 +88,9 @@ export function shapeBox(shape: ShapeKind, cornerRadius = 0): TextBox {
         ? { w: 0.18, h: 0.37 }
         : shape === "arrow"
           ? { w: 0.28, h: 0.23 }
-          : { w: 0.26, h: 0.26 };
+          : shape === "line"
+            ? { w: 0.4, h: 0.06 }
+            : { w: 0.26, h: 0.26 };
   const radius = Math.min(0.5, Math.max(0, cornerRadius));
   return {
     id: newId("b"),
@@ -110,7 +113,40 @@ export function shapeBox(shape: ShapeKind, cornerRadius = 0): TextBox {
     shape,
     opacity: 1,
     cornerRadius: radius,
+    ...(shape === "line" ? { strokeWidth: LINE_STROKE_DEFAULT } : {}),
   };
+}
+
+/** Clone boxes with fresh IDs and group IDs, clearing edit locks. */
+export function duplicateBoxes(
+  boxes: TextBox[],
+  offset?: { x: number; y: number },
+): TextBox[] {
+  const counts = new Map<string, number>();
+  for (const box of boxes) {
+    if (box.groupId) counts.set(box.groupId, (counts.get(box.groupId) ?? 0) + 1);
+  }
+  const groupMap = new Map<string, string>();
+  return boxes.map((box) => {
+    const copy: TextBox = { ...structuredClone(box), id: newId("b") };
+    delete copy.locked;
+    delete copy.positionLocked;
+    if (copy.groupId && (counts.get(copy.groupId) ?? 0) > 1) {
+      let groupId = groupMap.get(copy.groupId);
+      if (!groupId) {
+        groupId = newId("g");
+        groupMap.set(copy.groupId, groupId);
+      }
+      copy.groupId = groupId;
+    } else {
+      delete copy.groupId;
+    }
+    if (offset) {
+      copy.x = Math.min(box.x + offset.x, Math.max(0, 1 - copy.w));
+      copy.y = Math.min(box.y + offset.y, Math.max(0, 1 - copy.h));
+    }
+    return copy;
+  });
 }
 
 export function duplicateSlide(slide: Slide): Slide {

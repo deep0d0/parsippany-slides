@@ -9,12 +9,23 @@ export const MIN_ADVANCE_SECONDS = 1;
 export const MAX_ADVANCE_SECONDS = 600;
 export const MAX_MEDIA_BYTES = 20_000_000;
 export const MAX_FONT_BYTES = 20_000_000;
+export const MAX_BOXES_PER_SLIDE = 40;
 /** Base page color when a slide has no art or solid fill. Keep in sync with .slide in styles.css. */
 export const SLIDE_BACKGROUND = "#141416";
 export type ImageFit = "cover" | "contain";
 export type ImageTint = "white" | "black";
-export type ShapeKind = "rect" | "ellipse" | "triangle" | "diamond" | "arrow";
-export const SHAPE_KINDS: readonly ShapeKind[] = ["rect", "ellipse", "triangle", "diamond", "arrow"];
+export type ShapeKind = "rect" | "ellipse" | "triangle" | "diamond" | "arrow" | "line";
+export const SHAPE_KINDS: readonly ShapeKind[] = ["rect", "ellipse", "triangle", "diamond", "arrow", "line"];
+export const LINE_STROKE_MIN_POINTS = 1;
+export const LINE_STROKE_MAX_POINTS = 96;
+export const LINE_STROKE_DEFAULT = 12 / SLIDE_POINTS;
+export const LINE_STROKE_MIN = LINE_STROKE_MIN_POINTS / SLIDE_POINTS;
+export const LINE_STROKE_MAX = LINE_STROKE_MAX_POINTS / SLIDE_POINTS;
+
+export function clampLineStroke(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return LINE_STROKE_DEFAULT;
+  return Math.min(LINE_STROKE_MAX, Math.max(LINE_STROKE_MIN, value));
+}
 
 export function isShapeKind(value: unknown): value is ShapeKind {
   return typeof value === "string" && (SHAPE_KINDS as readonly string[]).includes(value);
@@ -26,6 +37,7 @@ export const SHAPE_LABELS: Record<ShapeKind, string> = {
   triangle: "Triangle",
   diamond: "Diamond",
   arrow: "Arrow",
+  line: "Line",
 };
 
 export function shapeLabel(shape: ShapeKind, cornerRadius = 0): string {
@@ -118,6 +130,10 @@ export type TextBox = {
   shape?: ShapeKind;
   /** Shape-only: corner radius as a fraction of the shorter side, 0–0.5. */
   cornerRadius?: number;
+  /** Line shape only: stroke thickness as a fraction of the slide height. */
+  strokeWidth?: number;
+  /** Objects with the same group ID select and move as one. */
+  groupId?: string;
   /** Image-only: source crop insets, each 0–0.45. */
   cropTop?: number;
   cropRight?: number;
@@ -149,6 +165,7 @@ export type BoxPatch = Partial<
     | "opacity"
     | "shape"
     | "cornerRadius"
+    | "strokeWidth"
     | "cropTop"
     | "cropRight"
     | "cropBottom"
@@ -158,7 +175,7 @@ export type BoxPatch = Partial<
     | "padBottom"
     | "padLeft"
   >
-> & { tint?: ImageTint | null };
+> & { tint?: ImageTint | null; groupId?: string | null };
 
 export type Slide = {
   id: string;

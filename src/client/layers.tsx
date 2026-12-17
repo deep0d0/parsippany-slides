@@ -5,14 +5,32 @@ type LayersPanelProps = {
   boxes: TextBox[];
   selectedIds: string[];
   onSelect: (boxId: string, shift?: boolean) => void;
+  onSelectRange: (boxIds: string[]) => void;
   onReorder: (boxId: string, toIndex: number) => void;
 };
 
-export function LayersPanel({ boxes, selectedIds, onSelect, onReorder }: LayersPanelProps) {
+export function LayersPanel({ boxes, selectedIds, onSelect, onSelectRange, onReorder }: LayersPanelProps) {
   const layers = [...boxes].reverse();
   const draggedRef = useRef<string | null>(null);
   const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [anchorId, setAnchorId] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null);
+
+  const selectLayer = (boxId: string, index: number, shift: boolean) => {
+    if (shift && anchorId) {
+      const anchorIndex = layers.findIndex((box) => box.id === anchorId);
+      if (anchorIndex !== -1) {
+        const from = Math.min(anchorIndex, index);
+        const to = Math.max(anchorIndex, index);
+        const range = layers.slice(from, to + 1).map((box) => box.id).filter((id) => id !== boxId);
+        range.push(boxId);
+        onSelectRange(range);
+        return;
+      }
+    }
+    setAnchorId(boxId);
+    onSelect(boxId, false);
+  };
 
   const moveLayer = (dragged: string, target: string, after: boolean) => {
     if (dragged === target) return;
@@ -104,8 +122,8 @@ export function LayersPanel({ boxes, selectedIds, onSelect, onReorder }: LayersP
                     className="layer-row-button"
                     draggable={!box.locked}
                     aria-current={selected ? "true" : undefined}
-                    aria-label={`Layer ${index + 1}: ${name}${box.locked ? ", locked" : box.positionLocked ? ", position locked" : ""}`}
-                    onClick={(event) => onSelect(box.id, event.shiftKey)}
+                    aria-label={`Layer ${index + 1}: ${name}${box.groupId ? ", grouped" : ""}${box.locked ? ", locked" : box.positionLocked ? ", position locked" : ""}`}
+                    onClick={(event) => selectLayer(box.id, index, event.shiftKey)}
                   >
                     <span className="layer-grip" aria-hidden="true">
                       ⋮⋮
@@ -119,6 +137,11 @@ export function LayersPanel({ boxes, selectedIds, onSelect, onReorder }: LayersP
                       {isImageBox(box) ? <ImageIcon /> : isShapeBox(box) ? <ShapeIcon /> : "T"}
                     </span>
                     <span className="layer-name">{name}</span>
+                    {box.groupId ? (
+                      <span className="layer-group" title="In a group" aria-label="Grouped">
+                        <GroupIcon />
+                      </span>
+                    ) : null}
                     {box.locked ? (
                       <span className="layer-lock" title="Locked" aria-label="Locked">
                         <LockIcon />
@@ -133,7 +156,9 @@ export function LayersPanel({ boxes, selectedIds, onSelect, onReorder }: LayersP
               );
             })}
           </ol>
-          <p className="hint layers-hint">Drag a layer to move it in front or behind another.</p>
+          <p className="hint layers-hint">
+            Drag a layer to move it. Shift-click a second layer to select the range between them.
+          </p>
         </>
       ) : (
         <p className="hint layers-hint">No objects on this slide yet.</p>
@@ -154,6 +179,15 @@ function ShapeIcon() {
     <svg width="13" height="13" viewBox="0 0 13 13" aria-hidden="true">
       <rect x="1.8" y="2.2" width="6.4" height="6.4" rx="1.2" fill="none" stroke="currentColor" />
       <circle cx="7.7" cy="7.7" r="3.8" fill="none" stroke="currentColor" />
+    </svg>
+  );
+}
+
+function GroupIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+      <rect x="1.5" y="3" width="6.5" height="6.5" rx="1.2" fill="none" stroke="currentColor" />
+      <rect x="4" y="1.5" width="6.5" height="6.5" rx="1.2" fill="none" stroke="currentColor" />
     </svg>
   );
 }

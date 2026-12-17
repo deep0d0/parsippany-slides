@@ -1,8 +1,11 @@
 import { ensureAttendanceSlide } from "./attendance";
 import {
+  LINE_STROKE_DEFAULT,
   MAX_ADVANCE_SECONDS,
+  MAX_BOXES_PER_SLIDE,
   MIN_ADVANCE_SECONDS,
   SLIDE_POINTS,
+  clampLineStroke,
   clampFontWeight,
   clampIndex,
   isMediaUrl,
@@ -21,7 +24,7 @@ import {
 } from "./types";
 
 const MAX_SLIDES = 60;
-const MAX_BOXES = 40;
+const MAX_BOXES = MAX_BOXES_PER_SLIDE;
 
 function watchingId(state: RoomState): string | undefined {
   return visibleSlides(state.deck)[state.index]?.id;
@@ -91,6 +94,8 @@ function sanitizeBox(box: TextBox): TextBox | null {
     padBottom: clampUnit(box.padBottom ?? 0, 0, 0.2),
     padLeft: clampUnit(box.padLeft ?? 0, 0, 0.2),
   };
+  if (typeof box.groupId === "string" && /^[\w-]{1,40}$/.test(box.groupId)) cleaned.groupId = box.groupId;
+  else delete cleaned.groupId;
   const weight = clampFontWeight(box.fontWeight);
   if (weight !== null && weight !== 400) cleaned.fontWeight = weight;
   else delete cleaned.fontWeight;
@@ -111,6 +116,7 @@ function sanitizeBox(box: TextBox): TextBox | null {
     else delete cleaned.tint;
     delete cleaned.shape;
     delete cleaned.cornerRadius;
+    delete cleaned.strokeWidth;
     cleaned.aspect = clampUnit(typeof box.aspect === "number" ? box.aspect : 16 / 9, 0.1, 10);
     cleaned.rotation = normalizeRotation(box.rotation);
     cleaned.flipX = Boolean(box.flipX);
@@ -133,6 +139,8 @@ function sanitizeBox(box: TextBox): TextBox | null {
     cleaned.name = typeof box.name === "string" && box.name.trim() ? box.name.slice(0, 80) : "Shape";
     cleaned.opacity = clampUnit(typeof box.opacity === "number" ? box.opacity : 1, 0, 1);
     cleaned.cornerRadius = clampUnit(typeof box.cornerRadius === "number" ? box.cornerRadius : 0, 0, 0.5);
+    if (cleaned.shape === "line") cleaned.strokeWidth = clampLineStroke(box.strokeWidth);
+    else delete cleaned.strokeWidth;
     cleaned.text = "";
     cleaned.padTop = 0;
     cleaned.padRight = 0;
@@ -154,6 +162,7 @@ function sanitizeBox(box: TextBox): TextBox | null {
   delete cleaned.kind;
   delete cleaned.shape;
   delete cleaned.cornerRadius;
+  delete cleaned.strokeWidth;
   delete cleaned.src;
   delete cleaned.fit;
   delete cleaned.tint;
@@ -222,6 +231,10 @@ export function applyBoxPatch(box: TextBox, patch: BoxPatch) {
   if (typeof patch.padRight === "number") box.padRight = clampUnit(patch.padRight, 0, 0.2);
   if (typeof patch.padBottom === "number") box.padBottom = clampUnit(patch.padBottom, 0, 0.2);
   if (typeof patch.padLeft === "number") box.padLeft = clampUnit(patch.padLeft, 0, 0.2);
+  if (patch.groupId === null) delete box.groupId;
+  else if (typeof patch.groupId === "string" && /^[\w-]{1,40}$/.test(patch.groupId)) {
+    box.groupId = patch.groupId;
+  }
   if (box.kind === "image") {
     if (patch.fit === "cover" || patch.fit === "contain") box.fit = patch.fit;
     if (patch.tint === null) delete box.tint;
@@ -246,9 +259,22 @@ export function applyBoxPatch(box: TextBox, patch: BoxPatch) {
       ...SHAPE_KINDS.map((kind) => SHAPE_LABELS[kind]),
     ]);
     const autoNamed = !box.name || defaultNames.has(box.name);
-    if (isShapeKind(patch.shape)) box.shape = patch.shape;
+    if (isShapeKind(patch.shape)) {
+      box.shape = patch.shape;
+      if (box.shape === "line" && typeof box.strokeWidth !== "number") {
+        box.strokeWidth = LINE_STROKE_DEFAULT;
+      }
+    }
     if (typeof patch.cornerRadius === "number" && Number.isFinite(patch.cornerRadius)) {
       box.cornerRadius = clampUnit(patch.cornerRadius, 0, 0.5);
+    }
+    if (box.shape === "line") {
+      if (typeof patch.strokeWidth === "number" && Number.isFinite(patch.strokeWidth)) {
+        box.strokeWidth = clampLineStroke(patch.strokeWidth);
+      }
+      if (typeof box.strokeWidth !== "number") box.strokeWidth = LINE_STROKE_DEFAULT;
+    } else {
+      delete box.strokeWidth;
     }
     if (typeof patch.opacity === "number" && Number.isFinite(patch.opacity)) {
       box.opacity = clampUnit(patch.opacity, 0, 1);

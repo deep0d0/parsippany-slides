@@ -40,13 +40,24 @@ different deck starts both screens at slide 1. Screen 2's position, Hold, and Au
 
 ## Shapes and selection
 
-**Shape** in the editor ribbon adds a rectangle, rounded rectangle, ellipse, triangle, diamond, or
-arrow. Select a shape to change its fill color, roundness (rectangles), and opacity in the ribbon
-or the right panel. Shapes also work on `/templates` and in PNG downloads.
+**Shape** in the editor ribbon adds a rectangle, rounded rectangle, ellipse, triangle, diamond,
+arrow, or line. Select a shape to change its fill color, roundness (rectangles), thickness (lines),
+and opacity in the ribbon or the right panel. Shapes also work on `/templates` and in PNG
+downloads.
 
 Shift-click selects more than one text box or shape without selecting text. Drag any selected box
 to move the whole selection together. Hold Shift while dragging to lock the move to one axis.
 Click the black area around the slide to clear the selection.
+
+Select two or more objects and right-click them to choose **Group**. A grouped object selects, moves,
+resizes, duplicates, and deletes with the other objects in its group. A multi-object selection shows
+one shared bounding box with resize handles. Right-click a group and choose **Ungroup** to split it
+apart. In the Layers panel, click one layer and Shift-click another to select every layer between
+them. Grouping and layer range selection also work in the template editor.
+
+**Duplicate** places a copy directly on top of the original and selects it. Hold Option (Alt on
+Windows) while dragging to leave the original in place and drag a copy. Hold Option and Shift to
+duplicate and lock the move to one axis.
 
 ## Download slides
 
