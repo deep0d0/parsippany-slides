@@ -20,7 +20,7 @@ export function Play({ screen = 1 }: { screen?: 1 | 2 }) {
     ...new Set(
       slides.flatMap((slide) =>
         slide.boxes
-          .filter((box) => box.kind !== "image")
+          .filter((box) => box.kind !== "image" && box.kind !== "shape")
           .map((box) => `${fontStyleKeyword(box.italic)}:${box.fontWeight ?? 400}:${box.fontFamily}`),
       ),
     ),

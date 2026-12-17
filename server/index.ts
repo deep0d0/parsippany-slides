@@ -20,6 +20,7 @@ import { ensureAttendanceSlide } from "../src/shared/attendance";
 import { reduce, sanitizeSeconds, sanitizeSlides, sanitizeTitle } from "../src/shared/reduce";
 import { ApprovalError, ApprovalService, isHelpVideoFile } from "./approvals";
 import { DesignError, DesignStore } from "./designs";
+import { imageUploadProblem, MEDIA_CSP } from "./media-validation";
 import { TelegramError, TelegramService } from "./telegram";
 import {
   DEFAULT_ADVANCE_SECONDS,
@@ -344,10 +345,11 @@ class Room {
 
   async saveMedia(fileId: string, name: string, mime: string, bytes: Uint8Array): Promise<void> {
     if (!this.files.has(fileId)) throw new HttpError("Unknown file", 404);
-    if (bytes.byteLength < 8 || bytes.byteLength > MAX_MEDIA_BYTES) {
+    if (bytes.byteLength > MAX_MEDIA_BYTES) {
       throw new HttpError(`That image is too large to save. The limit is ${MAX_MEDIA_BYTES / 1_000_000} MB.`, 413);
     }
-    if (!mime.startsWith("image/")) throw new HttpError("Only images can be stored.", 415);
+    const problem = imageUploadProblem(name, mime, bytes);
+    if (problem) throw new HttpError(problem, 415);
     const directory = join(MEDIA_DIR, fileId);
     await mkdir(directory, { recursive: true });
     await writeAtomic(join(directory, name), bytes);
@@ -370,13 +372,19 @@ class Room {
 
   /** Store a Telegram submission outside any deck so it can be reviewed first. */
   async saveSharedMedia(bytes: Uint8Array, extension: string): Promise<string> {
-    if (bytes.byteLength < 8 || bytes.byteLength > MAX_MEDIA_BYTES) {
+    if (bytes.byteLength > MAX_MEDIA_BYTES) {
       throw new HttpError(`That image is too large to save. The limit is ${MAX_MEDIA_BYTES / 1_000_000} MB.`, 413);
     }
     const safeExtension = extension.toLowerCase() === "jpeg" ? "jpg" : extension.toLowerCase();
     if (!["png", "jpg"].includes(safeExtension)) {
       throw new HttpError("Only PNG and JPEG images can be stored.", 415);
     }
+    const problem = imageUploadProblem(
+      `shared.${safeExtension}`,
+      safeExtension === "png" ? "image/png" : "image/jpeg",
+      bytes,
+    );
+    if (problem) throw new HttpError(problem, 415);
     const directory = join(MEDIA_DIR, "_shared");
     await mkdir(directory, { recursive: true });
     const name = `telegram-${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}.${safeExtension}`;
@@ -824,6 +832,10 @@ async function serveStatic(req: IncomingMessage, res: ServerResponse, pathname: 
     sendJson(res, 400, { error: "Bad path" });
     return;
   }
+  if (requested.includes("\0")) {
+    sendJson(res, 400, { error: "Bad path" });
+    return;
+  }
   const relative = requested.replace(/^\/+/, "");
   let file = resolve(DIST_DIR, relative || "index.html");
   if (file !== DIST_DIR && !file.startsWith(DIST_DIR + sep)) {
@@ -966,6 +978,7 @@ async function handleApi(
       "Content-Length": found.bytes.byteLength,
       "Cache-Control": "public, max-age=31536000, immutable",
       "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": MEDIA_CSP,
     });
     if (req.method === "HEAD") res.end();
     else res.end(found.bytes);
@@ -1127,6 +1140,7 @@ async function handleApi(
         "Content-Length": found.bytes.byteLength,
         "Cache-Control": "public, max-age=31536000, immutable",
         "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": MEDIA_CSP,
       });
       if (req.method === "HEAD") res.end();
       else res.end(found.bytes);
@@ -1157,8 +1171,66 @@ async function handleApi(
   return false;
 }
 
+function parseRequestUrl(req: IncomingMessage): URL {
+  try {
+    return new URL(req.url ?? "/", "http://localhost");
+  } catch {
+    return new URL("http://localhost/");
+  }
+}
+
+function firstHeader(value: string | string[] | undefined): string | undefined {
+  const raw = Array.isArray(value) ? value[0] : value;
+  return raw?.split(",")[0]?.trim() || undefined;
+}
+
+function originKey(protocol: string, host: string): string | null {
+  try {
+    const url = new URL(`${protocol}//${host}`);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    const port = url.port || (url.protocol === "https:" ? "443" : "80");
+    return `${url.protocol}//${url.hostname.toLowerCase()}:${port}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Browsers send Origin on WebSocket and state-changing requests. Allow same-origin and non-browser clients. */
+function sameOrigin(req: IncomingMessage): boolean {
+  const source = req.headers.origin ?? req.headers.referer;
+  if (!source) return true;
+  let sourceUrl: URL;
+  try {
+    sourceUrl = new URL(source);
+  } catch {
+    return false;
+  }
+  if (sourceUrl.protocol !== "http:" && sourceUrl.protocol !== "https:") return false;
+  const sourceKey = originKey(sourceUrl.protocol, sourceUrl.host);
+  if (!sourceKey) return false;
+  const host = firstHeader(req.headers["x-forwarded-host"]) ?? req.headers.host;
+  if (!host) return false;
+  const forwardedProto = firstHeader(req.headers["x-forwarded-proto"])?.toLowerCase();
+  const encrypted = Boolean((req.socket as { encrypted?: boolean }).encrypted);
+  const protocol = forwardedProto ? `${forwardedProto}:` : encrypted ? "https:" : "http:";
+  const expectedKey = originKey(protocol, host);
+  return Boolean(expectedKey) && sourceKey === expectedKey;
+}
+
 const server = createServer((req, res) => {
-  const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "same-origin");
+  res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+  const url = parseRequestUrl(req);
+  if (
+    req.method &&
+    !["GET", "HEAD", "OPTIONS"].includes(req.method) &&
+    !sameOrigin(req)
+  ) {
+    sendJson(res, 403, { error: "Cross-site request blocked." });
+    return;
+  }
   void handleApi(req, res, url.pathname)
     .then(async (handled) => {
       if (!handled) await serveStatic(req, res, url.pathname);
@@ -1182,8 +1254,13 @@ const server = createServer((req, res) => {
 const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY_BYTES });
 
 server.on("upgrade", (req, socket, head) => {
-  const url = new URL(req.url ?? "/", "http://localhost");
+  const url = parseRequestUrl(req);
   if (url.pathname !== "/api/room") {
+    socket.destroy();
+    return;
+  }
+  if (!sameOrigin(req)) {
+    socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     socket.destroy();
     return;
   }

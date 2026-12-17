@@ -7,7 +7,7 @@ as one Docker container on a home server.
 
 | Page | Address | Who uses it |
 |---|---|---|
-| Editor | `/` | Staff. Add, duplicate, and reorder slides; move and style text boxes; upload PPTX files and images; set timing; tag sponsorship slides; run Tidy up; manage the deck library. |
+| Editor | `/` | Staff. Add, duplicate, and reorder slides; move and style text boxes and shapes; upload PPTX files and images; set timing; tag sponsorship slides; run Tidy up; manage the deck library. |
 | Templates | `/templates` | Staff. Import a PowerPoint as a slide template, fix its slide styles, and choose the default template. |
 | Fonts | `/fonts` | Staff. Upload and remove fonts for templates and decks. |
 | Lobby screen | `/play` | The ProPresenter browser (or a phone, which turns it into the desk remote). No chrome, just the slide. Auto and Hold live here too. |
@@ -37,6 +37,16 @@ different slides from the same deck at the same time.
 Every edit reaches both screens: new slides, text, images, Hide/Enable, and reorder. Opening a
 different deck starts both screens at slide 1. Screen 2's position, Hold, and Auto are stored in
 `state-alt.json` in `DATA_DIR`.
+
+## Shapes and selection
+
+**Shape** in the editor ribbon adds a rectangle, rounded rectangle, ellipse, triangle, diamond, or
+arrow. Select a shape to change its fill color, roundness (rectangles), and opacity in the ribbon
+or the right panel. Shapes also work on `/templates` and in PNG downloads.
+
+Shift-click selects more than one text box or shape without selecting text. Drag any selected box
+to move the whole selection together. Hold Shift while dragging to lock the move to one axis.
+Click the black area around the slide to clear the selection.
 
 ## Download slides
 
@@ -331,5 +341,7 @@ template so the container runs as root.
 - The app has no login. Keep it on the LAN, or put it behind a reverse proxy with its own
   authentication before exposing it to the internet.
 - If you front it with a proxy (SWAG, Nginx Proxy Manager, Traefik), the proxy must pass
-  WebSocket upgrades for `/api/room`, or live updates fall back to the 2-second poll.
+  WebSocket upgrades for `/api/room`, or live updates fall back to the 2-second poll. It must
+  also send `X-Forwarded-Proto` (and `X-Forwarded-Host` if it changes the `Host` header) so
+  same-origin checks accept edits from the public address.
 - Container port `8080` is the only port the app needs.

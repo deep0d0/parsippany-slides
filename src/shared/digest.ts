@@ -1,9 +1,9 @@
-import { isImageBox, isSponsorSlide, visibleSlides, type Deck, type Slide } from "./types";
+import { isImageBox, isShapeBox, isSponsorSlide, visibleSlides, type Deck, type Slide } from "./types";
 
 /** Every text box becomes one line, ordered top-to-bottom and then left-to-right. */
 export function slideDigestLines(slide: Slide): string[] {
   return slide.boxes
-    .filter((box) => !isImageBox(box))
+    .filter((box) => !isImageBox(box) && !isShapeBox(box))
     .slice()
     .sort((a, b) => a.y - b.y || a.x - b.x)
     .map((box) => box.text.replace(/\s+/g, " ").trim())

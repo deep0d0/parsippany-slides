@@ -5,9 +5,11 @@ import {
   SLIDE_BACKGROUND,
   SLIDE_POINTS,
   isImageBox,
+  isShapeBox,
   isSvgBox,
   type BoxPatch,
   type ImageFit,
+  type ShapeKind,
   type Slide,
   type SlideTemplate,
   type TemplateLibrary,
@@ -15,9 +17,9 @@ import {
 } from "../shared/types";
 import { alignFrames, distributeFrames, type AlignEdge, type AlignTarget, type DistributeAxis } from "./align";
 import { fitBox, type FitMode } from "./fit-text";
-import { FormatBar } from "./format-bar";
+import { FormatBar, ShapeControls } from "./format-bar";
 import { useFonts } from "./fonts";
-import { imageBox, nativeImageFrame, newId, textBox } from "./ids";
+import { imageBox, nativeImageFrame, newId, shapeBox, textBox } from "./ids";
 import { LayersPanel } from "./layers";
 import { copyBytes, saveTemplateImage } from "./media";
 import { importPptx } from "./pptx";
@@ -55,7 +57,7 @@ function snapshot(template: { name: string; slidePoints?: number; slides: Templa
 
 function importedStyleName(slide: Slide, index: number, used: Set<string>): string {
   const line = slide.boxes
-    .map((box) => (box.kind === "image" ? "" : box.text.trim()))
+    .map((box) => (box.kind === "image" || box.kind === "shape" ? "" : box.text.trim()))
     .find(Boolean);
   const base = line?.split("\n")[0].replace(/\s+/g, " ").trim().slice(0, 60) || `Style ${index + 1}`;
   let name = base;
@@ -209,6 +211,17 @@ export function TemplatesPage() {
     editStyle((style) => {
       const box = style.boxes.find((item) => item.id === boxId);
       if (box && !box.locked) applyBoxPatch(box, patch);
+    });
+  };
+
+  const patchShape = (patch: BoxPatch) => {
+    const ids = selectedIds;
+    if (!ids.length) return;
+    editStyle((style) => {
+      for (const box of style.boxes) {
+        if (!ids.includes(box.id) || !isShapeBox(box) || box.locked) continue;
+        applyBoxPatch(box, patch);
+      }
     });
   };
 
@@ -549,6 +562,21 @@ export function TemplatesPage() {
     });
     setSelectedIds([created.id]);
     setEditingId(created.id);
+  };
+
+  const addShape = (shape: ShapeKind, cornerRadius: number) => {
+    if (!activeStyle) return;
+    if (activeStyle.boxes.length >= MAX_BOXES) {
+      setError(`A slide style can have at most ${MAX_BOXES} objects.`);
+      return;
+    }
+    setError("");
+    const created = shapeBox(shape, cornerRadius);
+    editStyle((style) => {
+      style.boxes.push(created);
+    });
+    setSelectedIds([created.id]);
+    setEditingId(null);
   };
 
   const addImage = async (file: File) => {
@@ -917,7 +945,9 @@ export function TemplatesPage() {
                 newSlideControl={null}
                 onAddBox={addText}
                 onAddImage={() => imagePickerRef.current?.click()}
+                onAddShape={addShape}
                 onPatch={patchBoxes}
+                onShapePatch={patchShape}
                 onAlign={align}
                 onDistribute={distribute}
                 onFit={(mode) => void fit(mode)}
@@ -937,14 +967,18 @@ export function TemplatesPage() {
                       onText={(boxId, text) => {
                         editStyle((style) => {
                           const box = style.boxes.find((item) => item.id === boxId);
-                          if (box && !box.locked && box.kind !== "image") box.text = text.slice(0, 800);
+                          if (box && !box.locked && box.kind !== "image" && box.kind !== "shape") {
+                            box.text = text.slice(0, 800);
+                          }
                         });
                       }}
-                      onFrame={(boxId, frame) => {
+                      onFrames={(updates) => {
                         editStyle((style) => {
-                          const box = style.boxes.find((item) => item.id === boxId);
-                          if (!box || box.locked || box.positionLocked) return;
-                          applyBoxPatch(box, frame);
+                          for (const update of updates) {
+                            const box = style.boxes.find((item) => item.id === update.boxId);
+                            if (!box || box.locked || box.positionLocked) continue;
+                            applyBoxPatch(box, update.patch);
+                          }
                         });
                       }}
                     />
@@ -1052,12 +1086,14 @@ export function TemplatesPage() {
                           ? "Locked text boxes keep their template text when this style is applied."
                           : activeBox.kind === "image"
                             ? "Images stay as designed when this style is applied."
-                            : "Unlocked text boxes take the slide's text when this style is applied."}
+                            : activeBox.kind === "shape"
+                              ? "Shapes stay as designed when this style is applied."
+                              : "Unlocked text boxes take the slide's text when this style is applied."}
                       </p>
                     </div>
                   ) : null}
 
-                  {activeBox && activeBox.kind !== "image" ? (
+                  {activeBox && !isImageBox(activeBox) && !isShapeBox(activeBox) ? (
                     <label className="field">
                       <span>Selected line</span>
                       <textarea
@@ -1068,11 +1104,21 @@ export function TemplatesPage() {
                           const boxId = activeBox.id;
                           editStyle((style) => {
                             const box = style.boxes.find((item) => item.id === boxId);
-                            if (box && !box.locked && box.kind !== "image") box.text = text;
+                            if (box && !box.locked && box.kind !== "image" && box.kind !== "shape") {
+                              box.text = text;
+                            }
                           });
                         }}
                       />
                     </label>
+                  ) : null}
+
+                  {activeBox && isShapeBox(activeBox) ? (
+                    <ShapeControls
+                      box={activeBox}
+                      locked={Boolean(activeBox.locked)}
+                      onPatch={patchShape}
+                    />
                   ) : null}
 
                   {activeBox && isImageBox(activeBox) ? (

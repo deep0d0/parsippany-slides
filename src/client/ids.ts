@@ -1,4 +1,12 @@
-import { SLIDE_ASPECT, SLIDE_POINTS, type ImageFit, type Slide, type TextBox } from "../shared/types";
+import {
+  SLIDE_ASPECT,
+  SLIDE_POINTS,
+  shapeLabel,
+  type ImageFit,
+  type ShapeKind,
+  type Slide,
+  type TextBox,
+} from "../shared/types";
 
 export function newId(prefix: string): string {
   const bytes = crypto.getRandomValues(new Uint8Array(4));
@@ -68,6 +76,40 @@ export function imageBox(src: string, aspect: number, fit: ImageFit): TextBox {
     cropRight: 0,
     cropBottom: 0,
     cropLeft: 0,
+  };
+}
+
+export function shapeBox(shape: ShapeKind, cornerRadius = 0): TextBox {
+  const frame =
+    shape === "ellipse"
+      ? { w: 0.2, h: 0.2 * SLIDE_ASPECT }
+      : shape === "triangle" || shape === "diamond"
+        ? { w: 0.18, h: 0.37 }
+        : shape === "arrow"
+          ? { w: 0.28, h: 0.23 }
+          : { w: 0.26, h: 0.26 };
+  const radius = Math.min(0.5, Math.max(0, cornerRadius));
+  return {
+    id: newId("b"),
+    name: shapeLabel(shape, radius),
+    x: (1 - frame.w) / 2,
+    y: (1 - frame.h) / 2,
+    ...frame,
+    text: "",
+    fontFamily: "Visby CF Extra Bold",
+    fontSize: 72 / SLIDE_POINTS,
+    color: "#E4C27A",
+    align: "center",
+    anchor: "center",
+    italic: false,
+    padTop: 0,
+    padRight: 0,
+    padBottom: 0,
+    padLeft: 0,
+    kind: "shape",
+    shape,
+    opacity: 1,
+    cornerRadius: radius,
   };
 }
 

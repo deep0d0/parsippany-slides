@@ -1,11 +1,20 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { SLIDE_BACKGROUND, SLIDE_POINTS, fontStyleKeyword, imageTintFilter, isImageBox, type TextBox } from "../shared/types";
-import type { Slide } from "../shared/types";
+import {
+  SLIDE_BACKGROUND,
+  SLIDE_POINTS,
+  fontStyleKeyword,
+  imageTintFilter,
+  isImageBox,
+  isShapeBox,
+  type Slide,
+  type TextBox,
+} from "../shared/types";
 import { imagePlacement } from "./media";
 
 type Stage = { w: number; h: number };
 type Frame = Pick<TextBox, "x" | "y" | "w" | "h">;
-type FramePatch = Frame & { fontSize?: number };
+type FramePatch = Partial<Frame> & { fontSize?: number };
+type FrameUpdate = { boxId: string; patch: FramePatch };
 type Handle = "n" | "s" | "e" | "w" | "nw" | "ne" | "sw" | "se";
 
 const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
@@ -18,7 +27,7 @@ export function SlideView({
   onSelect,
   onEdit,
   onText,
-  onFrame,
+  onFrames,
   onContextMenu,
 }: {
   slide: Slide;
@@ -28,12 +37,12 @@ export function SlideView({
   onSelect?: (boxId: string, shift?: boolean) => void;
   onEdit?: (boxId: string | null) => void;
   onText?: (boxId: string, text: string) => void;
-  onFrame?: (boxId: string, patch: FramePatch) => void;
+  onFrames?: (updates: FrameUpdate[]) => void;
   onContextMenu?: (boxId: string, x: number, y: number) => void;
 }) {
   const frameRef = useRef<HTMLDivElement>(null);
   const [stage, setStage] = useState<Stage>({ w: 0, h: 0 });
-  const [draft, setDraft] = useState<{ id: string; patch: FramePatch } | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, FramePatch> | null>(null);
 
   useEffect(() => {
     const element = frameRef.current;
@@ -79,24 +88,33 @@ export function SlideView({
       ) : null}
       {stage.h > 0
         ? slide.boxes.map((box) => {
-            const shown = draft?.id === box.id ? { ...box, ...draft.patch } : box;
+            const patch = drafts?.[box.id];
+            const shown = patch ? { ...box, ...patch } : box;
             return (
               <Line
                 key={box.id}
                 box={shown}
+                allBoxes={slide.boxes}
                 stage={stage}
                 editable={editable}
                 selected={selectedIds.includes(box.id)}
+                selectedIds={selectedIds}
                 handles={selectedIds[selectedIds.length - 1] === box.id && !box.locked && !box.positionLocked}
-                editing={editingId === box.id && !isImageBox(box) && !box.locked}
+                editing={editingId === box.id && !isImageBox(box) && !isShapeBox(box) && !box.locked}
                 onSelect={onSelect}
                 onEdit={onEdit}
                 onText={onText}
                 onContextMenu={onContextMenu}
-                onDraft={(patch) => setDraft({ id: box.id, patch })}
-                onCommit={(patch) => {
-                  setDraft(null);
-                  onFrame?.(box.id, patch);
+                onDraft={(updates) =>
+                  setDrafts((current) => {
+                    const next = { ...(current ?? {}) };
+                    for (const update of updates) next[update.boxId] = update.patch;
+                    return next;
+                  })
+                }
+                onCommit={(updates) => {
+                  setDrafts(null);
+                  onFrames?.(updates);
                 }}
               />
             );
@@ -108,9 +126,11 @@ export function SlideView({
 
 function Line({
   box,
+  allBoxes,
   stage,
   editable,
   selected,
+  selectedIds,
   handles,
   editing,
   onSelect,
@@ -121,21 +141,24 @@ function Line({
   onCommit,
 }: {
   box: TextBox;
+  allBoxes: TextBox[];
   stage: Stage;
   editable: boolean;
   selected: boolean;
+  selectedIds: string[];
   handles: boolean;
   editing: boolean;
   onSelect?: (boxId: string, shift?: boolean) => void;
   onEdit?: (boxId: string | null) => void;
   onText?: (boxId: string, text: string) => void;
   onContextMenu?: (boxId: string, x: number, y: number) => void;
-  onDraft: (patch: FramePatch) => void;
-  onCommit: (patch: FramePatch) => void;
+  onDraft: (updates: FrameUpdate[]) => void;
+  onCommit: (updates: FrameUpdate[]) => void;
 }) {
   const textRef = useRef<HTMLDivElement>(null);
   const image = isImageBox(box);
-  const empty = !image && box.text.trim().length === 0;
+  const shape = isShapeBox(box);
+  const empty = !image && !shape && box.text.trim().length === 0;
 
   useEffect(() => {
     const element = textRef.current;
@@ -153,54 +176,157 @@ function Line({
     box.anchor === "center" ? "center" : box.anchor === "end" ? "flex-end" : "flex-start";
 
   const gesture = (handle?: Handle) => (event: ReactPointerEvent) => {
-    if (!editable) return;
+    if (!editable || event.button !== 0) return;
     event.stopPropagation();
-    // Resizing always keeps this object selected; Shift adjusts text scaling, not selection.
-    onSelect?.(box.id, handle ? false : event.shiftKey);
-    if (box.locked || box.positionLocked) return;
-    if (handle || image) onEdit?.(null);
-    else if (editing) return;
+    const shift = event.shiftKey;
 
-    const start = {
-      pointerX: event.clientX,
-      pointerY: event.clientY,
-      frame: { x: box.x, y: box.y, w: box.w, h: box.h },
-    };
-    const angle = image ? ((box.rotation ?? 0) * Math.PI) / 180 : 0;
-    let latest = start.frame;
+    // While typing, keep caret placement and text selection inside the box.
+    if (!handle && editing) return;
+
+    if (handle) {
+      event.preventDefault();
+      onSelect?.(box.id, false);
+      if (box.locked || box.positionLocked) return;
+      onEdit?.(null);
+      const start = {
+        pointerX: event.clientX,
+        pointerY: event.clientY,
+        frame: { x: box.x, y: box.y, w: box.w, h: box.h },
+      };
+      const angle = image ? ((box.rotation ?? 0) * Math.PI) / 180 : 0;
+      let latest: FramePatch = start.frame;
+      let moved = false;
+
+      const onMove = (ev: PointerEvent) => {
+        const dx = (ev.clientX - start.pointerX) / stage.w;
+        const dy = (ev.clientY - start.pointerY) / stage.h;
+        if (!moved && Math.hypot(ev.clientX - start.pointerX, ev.clientY - start.pointerY) < 3) return;
+        moved = true;
+        let localDx = dx;
+        let localDy = dy;
+        if (angle) {
+          const pixelX = dx * stage.w;
+          const pixelY = dy * stage.h;
+          const cos = Math.cos(-angle);
+          const sin = Math.sin(-angle);
+          localDx = (pixelX * cos - pixelY * sin) / stage.w;
+          localDy = (pixelX * sin + pixelY * cos) / stage.h;
+        }
+        const frame = resize(start.frame, handle, localDx, localDy);
+        latest = textScalePatch(start.frame, frame, handle, box, ev.shiftKey);
+        onDraft([{ boxId: box.id, patch: latest }]);
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        if (moved) onCommit([{ boxId: box.id, patch: latest }]);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+      return;
+    }
+
+    // Shift-click toggles selection. A plain click on one of several selected
+    // boxes keeps the group so a drag moves all of them.
+    let groupIds: string[];
+    let collapseOnClick = false;
+    let toggleOffOnClick = false;
+    if (shift) {
+      if (selected) {
+        // Defer the toggle until release: holding Shift and dragging keeps
+        // the selection and locks movement to one axis.
+        if (box.locked || box.positionLocked) {
+          onSelect?.(box.id, true);
+          return;
+        }
+        toggleOffOnClick = true;
+        groupIds = selectedIds;
+      } else {
+        onSelect?.(box.id, true);
+        groupIds = [...selectedIds, box.id];
+      }
+    } else if (selected) {
+      groupIds = selectedIds;
+      collapseOnClick = selectedIds.length > 1;
+    } else {
+      onSelect?.(box.id, false);
+      groupIds = [box.id];
+    }
+    // Keep Shift-click and group drags from selecting page text.
+    window.getSelection()?.removeAllRanges();
+    if (box.locked || box.positionLocked) {
+      if (collapseOnClick) onSelect?.(box.id, false);
+      return;
+    }
+    onEdit?.(null);
+
+    const group = allBoxes
+      .filter((item) => groupIds.includes(item.id) && !item.locked && !item.positionLocked)
+      .map((item) => ({ id: item.id, frame: { x: item.x, y: item.y, w: item.w, h: item.h } }));
+    if (!group.some((item) => item.id === box.id)) {
+      group.push({ id: box.id, frame: { x: box.x, y: box.y, w: box.w, h: box.h } });
+    }
+    const bounds = group.reduce(
+      (acc, item) => ({
+        minX: Math.min(acc.minX, item.frame.x),
+        minY: Math.min(acc.minY, item.frame.y),
+        maxX: Math.max(acc.maxX, item.frame.x + item.frame.w),
+        maxY: Math.max(acc.maxY, item.frame.y + item.frame.h),
+      }),
+      { minX: 1, minY: 1, maxX: 0, maxY: 0 },
+    );
+    const startX = event.clientX;
+    const startY = event.clientY;
     let moved = false;
+    let latest: FrameUpdate[] = [];
 
     const onMove = (ev: PointerEvent) => {
-      const dx = (ev.clientX - start.pointerX) / stage.w;
-      const dy = (ev.clientY - start.pointerY) / stage.h;
-      if (!moved && Math.hypot(ev.clientX - start.pointerX, ev.clientY - start.pointerY) < 3) return;
+      const pixelX = ev.clientX - startX;
+      const pixelY = ev.clientY - startY;
+      if (!moved && Math.hypot(pixelX, pixelY) < 3) return;
       moved = true;
-      let localDx = dx;
-      let localDy = dy;
-      if (handle && angle) {
-        const pixelX = dx * stage.w;
-        const pixelY = dy * stage.h;
-        const cos = Math.cos(-angle);
-        const sin = Math.sin(-angle);
-        localDx = (pixelX * cos - pixelY * sin) / stage.w;
-        localDy = (pixelX * sin + pixelY * cos) / stage.h;
+      let dx = pixelX / stage.w;
+      let dy = pixelY / stage.h;
+      // Shift locks a drag to the stronger axis.
+      if (ev.shiftKey) {
+        if (Math.abs(pixelX) >= Math.abs(pixelY)) dy = 0;
+        else dx = 0;
       }
-      const frame = handle ? resize(start.frame, handle, localDx, localDy) : move(start.frame, dx, dy);
-      latest = textScalePatch(start.frame, frame, handle, box, ev.shiftKey);
+      dx = Math.min(Math.max(dx, -bounds.minX), 1 - bounds.maxX);
+      dy = Math.min(Math.max(dy, -bounds.minY), 1 - bounds.maxY);
+      latest = group.map((item) => ({
+        boxId: item.id,
+        patch: { x: item.frame.x + dx, y: item.frame.y + dy },
+      }));
       onDraft(latest);
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
       if (moved) onCommit(latest);
+      else if (toggleOffOnClick) onSelect?.(box.id, true);
+      else if (collapseOnClick) onSelect?.(box.id, false);
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   };
 
   return (
     <div
-      className={["line", image ? "is-image" : "", selected ? "is-selected" : "", editing ? "is-editing" : "", empty ? "is-empty" : "", box.locked ? "is-locked" : "", box.positionLocked ? "is-position-locked" : ""]
+      className={[
+        "line",
+        image ? "is-image" : "",
+        shape ? "is-shape" : "",
+        selected ? "is-selected" : "",
+        editing ? "is-editing" : "",
+        empty ? "is-empty" : "",
+        box.locked ? "is-locked" : "",
+        box.positionLocked ? "is-position-locked" : "",
+      ]
         .filter(Boolean)
         .join(" ")}
       style={{
@@ -208,9 +334,10 @@ function Line({
         top: `${box.y * 100}%`,
         width: `${box.w * 100}%`,
         height: `${box.h * 100}%`,
-        padding: image
-          ? 0
-          : `${stage.h * box.padTop}px ${stage.w * box.padRight}px ${stage.h * box.padBottom}px ${stage.w * box.padLeft}px`,
+        padding:
+          image || shape
+            ? 0
+            : `${stage.h * box.padTop}px ${stage.w * box.padRight}px ${stage.h * box.padBottom}px ${stage.w * box.padLeft}px`,
         justifyContent: justify,
         color: box.color,
         textAlign: box.align,
@@ -218,6 +345,8 @@ function Line({
           ? `rotate(${box.rotation ?? 0}deg) scaleX(${box.flipX ? -1 : 1}) scaleY(${box.flipY ? -1 : 1})`
           : undefined,
       }}
+      role={shape ? "img" : undefined}
+      aria-label={shape ? box.name : undefined}
       onPointerDown={gesture()}
       onContextMenu={(event) => {
         if (!editable || editing) return;
@@ -226,7 +355,7 @@ function Line({
         onContextMenu?.(box.id, event.clientX, event.clientY);
       }}
       onDoubleClick={(event) => {
-        if (!editable || image || box.locked) return;
+        if (!editable || image || shape || box.locked) return;
         event.stopPropagation();
         onEdit?.(box.id);
       }}
@@ -238,6 +367,8 @@ function Line({
           aria-label={box.name}
           style={{ ...imageStyle(box, stage), opacity: box.opacity ?? 1, filter: imageTintFilter(box.tint) }}
         />
+      ) : isShapeBox(box) ? (
+        <ShapeArt box={box} stage={stage} />
       ) : (
         <div
           ref={textRef}
@@ -274,6 +405,40 @@ function Line({
   );
 }
 
+/** Draw a vector shape inside its frame, using pixel geometry so circles and corners stay even. */
+function ShapeArt({ box, stage }: { box: TextBox; stage: Stage }) {
+  const w = Math.max(1, box.w * stage.w);
+  const h = Math.max(1, box.h * stage.h);
+  const shape = box.shape ?? "rect";
+  const radius = Math.min(0.5, Math.max(0, box.cornerRadius ?? 0)) * Math.min(w, h);
+  let art;
+  if (shape === "ellipse") {
+    art = <ellipse cx={w / 2} cy={h / 2} rx={w / 2} ry={h / 2} />;
+  } else if (shape === "triangle") {
+    art = <polygon points={`${w / 2},0 ${w},${h} 0,${h}`} />;
+  } else if (shape === "diamond") {
+    art = <polygon points={`${w / 2},0 ${w},${h / 2} ${w / 2},${h} 0,${h / 2}`} />;
+  } else if (shape === "arrow") {
+    art = (
+      <polygon
+        points={`0,${h * 0.3} ${w * 0.6},${h * 0.3} ${w * 0.6},${h * 0.05} ${w},${h * 0.5} ${w * 0.6},${h * 0.95} ${w * 0.6},${h * 0.7} 0,${h * 0.7}`}
+      />
+    );
+  } else {
+    art = <rect x="0" y="0" width={w} height={h} rx={radius} ry={radius} />;
+  }
+  return (
+    <svg
+      className="line-art shape-art"
+      viewBox={`0 0 ${w} ${h}`}
+      preserveAspectRatio="none"
+      aria-hidden="true"
+      style={{ opacity: box.opacity ?? 1 }}
+    >
+      <g fill={box.color}>{art}</g>
+    </svg>
+  );
+}
 
 /** Map the current frame, fit, and source crop to a CSS background cover. */
 function imageStyle(box: TextBox, stage: Stage): CSSProperties {
@@ -298,7 +463,7 @@ function textScalePatch(
   box: TextBox,
   shift: boolean,
 ): FramePatch {
-  if (!handle || isImageBox(box)) return frame;
+  if (!handle || isImageBox(box) || isShapeBox(box)) return frame;
   const horizontal = handle.includes("e") || handle.includes("w");
   const vertical = handle.includes("n") || handle.includes("s");
   const corner = horizontal && vertical;
@@ -313,10 +478,6 @@ function textScalePatch(
     ...frame,
     fontSize: Math.min(1, Math.max(8 / SLIDE_POINTS, box.fontSize * scale)),
   };
-}
-
-function move(start: Frame, dx: number, dy: number): Frame {
-  return fit({ ...start, x: start.x + dx, y: start.y + dy });
 }
 
 function resize(start: Frame, handle: Handle, dx: number, dy: number): Frame {

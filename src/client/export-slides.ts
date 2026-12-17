@@ -4,6 +4,7 @@ import {
   SLIDE_BACKGROUND,
   fontStyleKeyword,
   isImageBox,
+  isShapeBox,
   type ImageTint,
   type Slide,
   type TextBox,
@@ -64,6 +65,8 @@ export async function renderSlide(slide: Slide): Promise<{ blob: Blob; missing: 
   for (const box of slide.boxes) {
     if (isImageBox(box)) {
       if (!(await drawImage(ctx, box))) missing += 1;
+    } else if (isShapeBox(box)) {
+      drawShape(ctx, box);
     } else {
       drawText(ctx, box);
     }
@@ -91,7 +94,7 @@ async function loadFonts(slides: Slide[]): Promise<void> {
   const jobs: Promise<unknown>[] = [];
   for (const slide of slides) {
     for (const box of slide.boxes) {
-      if (isImageBox(box)) continue;
+      if (isImageBox(box) || isShapeBox(box)) continue;
       const style = fontStyleKeyword(box.italic);
       const weight = box.fontWeight ?? 400;
       const key = `${style}:${weight}:${box.fontFamily}`;
@@ -170,6 +173,62 @@ async function drawImage(ctx: CanvasRenderingContext2D, box: TextBox): Promise<b
   ctx.drawImage(layer, -frameW / 2, -frameH / 2, frameW, frameH);
   ctx.restore();
   return true;
+}
+
+/** Draw a vector shape with its fill, corner radius, and opacity. */
+function drawShape(ctx: CanvasRenderingContext2D, box: TextBox): void {
+  if (!isShapeBox(box)) return;
+  const x = box.x * WIDTH;
+  const y = box.y * HEIGHT;
+  const w = box.w * WIDTH;
+  const h = box.h * HEIGHT;
+  if (!(w > 0 && h > 0)) return;
+  const shape = box.shape;
+  ctx.save();
+  ctx.globalAlpha = box.opacity ?? 1;
+  ctx.fillStyle = box.color;
+  ctx.beginPath();
+  if (shape === "ellipse") {
+    ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+  } else if (shape === "triangle") {
+    ctx.moveTo(x + w / 2, y);
+    ctx.lineTo(x + w, y + h);
+    ctx.lineTo(x, y + h);
+    ctx.closePath();
+  } else if (shape === "diamond") {
+    ctx.moveTo(x + w / 2, y);
+    ctx.lineTo(x + w, y + h / 2);
+    ctx.lineTo(x + w / 2, y + h);
+    ctx.lineTo(x, y + h / 2);
+    ctx.closePath();
+  } else if (shape === "arrow") {
+    ctx.moveTo(x, y + h * 0.3);
+    ctx.lineTo(x + w * 0.6, y + h * 0.3);
+    ctx.lineTo(x + w * 0.6, y + h * 0.05);
+    ctx.lineTo(x + w, y + h * 0.5);
+    ctx.lineTo(x + w * 0.6, y + h * 0.95);
+    ctx.lineTo(x + w * 0.6, y + h * 0.7);
+    ctx.lineTo(x, y + h * 0.7);
+    ctx.closePath();
+  } else {
+    const r = Math.min(0.5, Math.max(0, box.cornerRadius ?? 0)) * Math.min(w, h);
+    if (r > 0) {
+      ctx.moveTo(x + r, y);
+      ctx.lineTo(x + w - r, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      ctx.lineTo(x + r, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.closePath();
+    } else {
+      ctx.rect(x, y, w, h);
+    }
+  }
+  ctx.fill();
+  ctx.restore();
 }
 
 /** Wrap text at spaces, the same way white-space: pre-wrap and word-break: normal do. */

@@ -1,5 +1,5 @@
 import { useRef, useState, type DragEvent } from "react";
-import { isImageBox, type TextBox } from "../shared/types";
+import { isImageBox, isShapeBox, type TextBox } from "../shared/types";
 
 type LayersPanelProps = {
   boxes: TextBox[];
@@ -110,8 +110,13 @@ export function LayersPanel({ boxes, selectedIds, onSelect, onReorder }: LayersP
                     <span className="layer-grip" aria-hidden="true">
                       ⋮⋮
                     </span>
-                    <span className={isImageBox(box) ? "layer-kind is-image" : "layer-kind"} aria-hidden="true">
-                      {isImageBox(box) ? <ImageIcon /> : "T"}
+                    <span
+                      className={
+                        isImageBox(box) || isShapeBox(box) ? "layer-kind is-image" : "layer-kind"
+                      }
+                      aria-hidden="true"
+                    >
+                      {isImageBox(box) ? <ImageIcon /> : isShapeBox(box) ? <ShapeIcon /> : "T"}
                     </span>
                     <span className="layer-name">{name}</span>
                     {box.locked ? (
@@ -138,10 +143,19 @@ export function LayersPanel({ boxes, selectedIds, onSelect, onReorder }: LayersP
 }
 
 function layerName(box: TextBox): string {
-  const line = (isImageBox(box) ? box.name : box.text)
+  const line = (isImageBox(box) || isShapeBox(box) ? box.name : box.text)
     .replace(/\s+/g, " ")
     .trim();
-  return line || (isImageBox(box) ? "Image" : "Text");
+  return line || (isImageBox(box) ? "Image" : isShapeBox(box) ? "Shape" : "Text");
+}
+
+function ShapeIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 13 13" aria-hidden="true">
+      <rect x="1.8" y="2.2" width="6.4" height="6.4" rx="1.2" fill="none" stroke="currentColor" />
+      <circle cx="7.7" cy="7.7" r="3.8" fill="none" stroke="currentColor" />
+    </svg>
+  );
 }
 
 function ImageIcon() {

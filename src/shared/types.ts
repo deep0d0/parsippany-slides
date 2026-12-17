@@ -13,6 +13,24 @@ export const MAX_FONT_BYTES = 20_000_000;
 export const SLIDE_BACKGROUND = "#141416";
 export type ImageFit = "cover" | "contain";
 export type ImageTint = "white" | "black";
+export type ShapeKind = "rect" | "ellipse" | "triangle" | "diamond" | "arrow";
+export const SHAPE_KINDS: readonly ShapeKind[] = ["rect", "ellipse", "triangle", "diamond", "arrow"];
+
+export function isShapeKind(value: unknown): value is ShapeKind {
+  return typeof value === "string" && (SHAPE_KINDS as readonly string[]).includes(value);
+}
+
+export const SHAPE_LABELS: Record<ShapeKind, string> = {
+  rect: "Rectangle",
+  ellipse: "Ellipse",
+  triangle: "Triangle",
+  diamond: "Diamond",
+  arrow: "Arrow",
+};
+
+export function shapeLabel(shape: ShapeKind, cornerRadius = 0): string {
+  return shape === "rect" && cornerRadius > 0 ? "Rounded rectangle" : SHAPE_LABELS[shape];
+}
 
 export const FONT_FAMILIES = [
   "Visby CF Thin",
@@ -79,7 +97,7 @@ export type TextBox = {
   padRight: number;
   padBottom: number;
   padLeft: number;
-  kind?: "text" | "image";
+  kind?: "text" | "image" | "shape";
   /** Prevent edits, movement, resizing, and deletion from the editor. */
   locked?: boolean;
   /** Prevent movement and resizing while leaving content editable. */
@@ -94,8 +112,12 @@ export type TextBox = {
   /** Image-only: mirror across the vertical or horizontal axis. */
   flipX?: boolean;
   flipY?: boolean;
-  /** Image-only: 0–1. */
+  /** Image and shape only: 0–1. */
   opacity?: number;
+  /** Shape-only: geometry. */
+  shape?: ShapeKind;
+  /** Shape-only: corner radius as a fraction of the shorter side, 0–0.5. */
+  cornerRadius?: number;
   /** Image-only: source crop insets, each 0–0.45. */
   cropTop?: number;
   cropRight?: number;
@@ -125,6 +147,8 @@ export type BoxPatch = Partial<
     | "flipX"
     | "flipY"
     | "opacity"
+    | "shape"
+    | "cornerRadius"
     | "cropTop"
     | "cropRight"
     | "cropBottom"
@@ -285,6 +309,10 @@ export function isImageBox(box: TextBox): box is TextBox & { kind: "image"; src:
   return box.kind === "image" && typeof box.src === "string" && isMediaUrl(box.src);
 }
 
+export function isShapeBox(box: TextBox): box is TextBox & { kind: "shape"; shape: ShapeKind } {
+  return box.kind === "shape" && isShapeKind(box.shape);
+}
+
 export function isSvgBox(box: TextBox): boolean {
   return isImageBox(box) && /\.svg(?:[?#]|$)/i.test(box.src);
 }
@@ -346,7 +374,11 @@ export function visibleSlides(deck: Deck): Slide[] {
 export function isSponsorSlide(slide: Slide): boolean {
   if (typeof slide.sponsor === "boolean") return slide.sponsor;
   return slide.boxes.some(
-    (box) => box.kind !== "image" && typeof box.text === "string" && /sponsor/i.test(box.text),
+    (box) =>
+      box.kind !== "image" &&
+      box.kind !== "shape" &&
+      typeof box.text === "string" &&
+      /sponsor/i.test(box.text),
   );
 }
 
@@ -358,6 +390,8 @@ export function clampIndex(deck: Deck, index: number): number {
 
 export function slideLabel(slide: Slide, number: number): string {
   if (slide.kind === "attendance") return "Attendance";
-  const line = slide.boxes.map((box) => (isImageBox(box) ? "" : box.text.trim())).find(Boolean);
+  const line = slide.boxes
+    .map((box) => (isImageBox(box) || box.kind === "shape" ? "" : box.text.trim()))
+    .find(Boolean);
   return line?.split("\n")[0] ?? `Slide ${number}`;
 }

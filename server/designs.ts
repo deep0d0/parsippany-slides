@@ -7,6 +7,7 @@ import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/p
 import { extname, join } from "node:path";
 import { brotliDecompressSync, inflateSync } from "node:zlib";
 import { sanitizeTemplateSlides } from "../src/shared/reduce";
+import { imageUploadProblem } from "./media-validation";
 import {
   FONT_FAMILIES,
   MAX_FONT_BYTES,
@@ -400,13 +401,14 @@ export class DesignStore {
   ): Promise<void> {
     this.findTemplate(safeSegment(id));
     const safeName = safeSegment(name);
-    if (bytes.byteLength < 8 || bytes.byteLength > MAX_MEDIA_BYTES) {
+    if (bytes.byteLength > MAX_MEDIA_BYTES) {
       throw new DesignError(
         `That image is too large to save. The limit is ${MAX_MEDIA_BYTES / 1_000_000} MB.`,
         413,
       );
     }
-    if (!mime.startsWith("image/")) throw new DesignError("Only images can be stored.", 415);
+    const problem = imageUploadProblem(safeName, mime, bytes);
+    if (problem) throw new DesignError(problem, 415);
     const directory = join(this.mediaDir, id);
     await mkdir(directory, { recursive: true });
     await writeAtomic(join(directory, safeName), bytes);

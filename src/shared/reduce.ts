@@ -7,6 +7,10 @@ import {
   clampIndex,
   isMediaUrl,
   isSafeFontFamily,
+  isShapeKind,
+  SHAPE_KINDS,
+  SHAPE_LABELS,
+  shapeLabel,
   visibleSlides,
   type BoxPatch,
   type ClientMessage,
@@ -105,6 +109,8 @@ function sanitizeBox(box: TextBox): TextBox | null {
     cleaned.fit = box.fit === "contain" ? "contain" : "cover";
     if (box.tint === "white" || box.tint === "black") cleaned.tint = box.tint;
     else delete cleaned.tint;
+    delete cleaned.shape;
+    delete cleaned.cornerRadius;
     cleaned.aspect = clampUnit(typeof box.aspect === "number" ? box.aspect : 16 / 9, 0.1, 10);
     cleaned.rotation = normalizeRotation(box.rotation);
     cleaned.flipX = Boolean(box.flipX);
@@ -121,7 +127,33 @@ function sanitizeBox(box: TextBox): TextBox | null {
     cleaned.padLeft = 0;
     return cleaned;
   }
+  if (box.kind === "shape") {
+    cleaned.kind = "shape";
+    cleaned.shape = isShapeKind(box.shape) ? box.shape : "rect";
+    cleaned.name = typeof box.name === "string" && box.name.trim() ? box.name.slice(0, 80) : "Shape";
+    cleaned.opacity = clampUnit(typeof box.opacity === "number" ? box.opacity : 1, 0, 1);
+    cleaned.cornerRadius = clampUnit(typeof box.cornerRadius === "number" ? box.cornerRadius : 0, 0, 0.5);
+    cleaned.text = "";
+    cleaned.padTop = 0;
+    cleaned.padRight = 0;
+    cleaned.padBottom = 0;
+    cleaned.padLeft = 0;
+    delete cleaned.src;
+    delete cleaned.fit;
+    delete cleaned.tint;
+    delete cleaned.aspect;
+    delete cleaned.rotation;
+    delete cleaned.flipX;
+    delete cleaned.flipY;
+    delete cleaned.cropTop;
+    delete cleaned.cropRight;
+    delete cleaned.cropBottom;
+    delete cleaned.cropLeft;
+    return cleaned;
+  }
   delete cleaned.kind;
+  delete cleaned.shape;
+  delete cleaned.cornerRadius;
   delete cleaned.src;
   delete cleaned.fit;
   delete cleaned.tint;
@@ -160,7 +192,9 @@ function sanitizeSlide(slide: Slide): Slide | null {
 }
 
 export function applyBoxPatch(box: TextBox, patch: BoxPatch) {
-  if (typeof patch.text === "string" && box.kind !== "image") box.text = patch.text.slice(0, 800);
+  if (typeof patch.text === "string" && box.kind !== "image" && box.kind !== "shape") {
+    box.text = patch.text.slice(0, 800);
+  }
   if (isSafeFontFamily(patch.fontFamily)) {
     box.fontFamily = patch.fontFamily.trim();
   }
@@ -205,6 +239,22 @@ export function applyBoxPatch(box: TextBox, patch: BoxPatch) {
     if (typeof patch.cropBottom === "number") box.cropBottom = cropInset(patch.cropBottom);
     if (typeof patch.cropLeft === "number") box.cropLeft = cropInset(patch.cropLeft);
   }
+  if (box.kind === "shape") {
+    const defaultNames = new Set<string>([
+      "Shape",
+      "Rounded rectangle",
+      ...SHAPE_KINDS.map((kind) => SHAPE_LABELS[kind]),
+    ]);
+    const autoNamed = !box.name || defaultNames.has(box.name);
+    if (isShapeKind(patch.shape)) box.shape = patch.shape;
+    if (typeof patch.cornerRadius === "number" && Number.isFinite(patch.cornerRadius)) {
+      box.cornerRadius = clampUnit(patch.cornerRadius, 0, 0.5);
+    }
+    if (typeof patch.opacity === "number" && Number.isFinite(patch.opacity)) {
+      box.opacity = clampUnit(patch.opacity, 0, 1);
+    }
+    if (autoNamed) box.name = shapeLabel(box.shape ?? "rect", box.cornerRadius ?? 0);
+  }
   if (patch.x !== undefined || patch.y !== undefined || patch.w !== undefined || patch.h !== undefined) {
     Object.assign(
       box,
@@ -224,7 +274,15 @@ export function reduce(state: RoomState, message: ClientMessage): RoomState {
 
   if (message.type === "text") {
     const box = findBox(next, message.slideId, message.boxId);
-    if (!box || box.locked || box.kind === "image" || typeof message.text !== "string") return state;
+    if (
+      !box ||
+      box.locked ||
+      box.kind === "image" ||
+      box.kind === "shape" ||
+      typeof message.text !== "string"
+    ) {
+      return state;
+    }
     box.text = message.text.slice(0, 800);
     return next;
   }

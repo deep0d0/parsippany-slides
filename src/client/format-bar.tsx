@@ -15,9 +15,12 @@ import {
   SLIDE_POINTS,
   fontWeightLabel,
   isImageBox,
+  isShapeBox,
+  isShapeKind,
   variableWeightRange,
   type BoxPatch,
   type ImageFit,
+  type ShapeKind,
   type TextBox,
   type UploadedFont,
 } from "../shared/types";
@@ -33,6 +36,14 @@ const ALIGN_EDGES: { edge: AlignEdge; label: string }[] = [
   { edge: "middle", label: "Middle" },
   { edge: "bottom", label: "Bottom" },
 ];
+const INSERT_SHAPES: { id: string; label: string; shape: ShapeKind; rounded: boolean; cornerRadius: number }[] = [
+  { id: "rect", label: "Rectangle", shape: "rect", rounded: false, cornerRadius: 0 },
+  { id: "rounded", label: "Rounded rectangle", shape: "rect", rounded: true, cornerRadius: 0.18 },
+  { id: "ellipse", label: "Ellipse", shape: "ellipse", rounded: false, cornerRadius: 0 },
+  { id: "triangle", label: "Triangle", shape: "triangle", rounded: false, cornerRadius: 0 },
+  { id: "diamond", label: "Diamond", shape: "diamond", rounded: false, cornerRadius: 0 },
+  { id: "arrow", label: "Arrow", shape: "arrow", rounded: false, cornerRadius: 0 },
+];
 
 export function FormatBar({
   box,
@@ -40,7 +51,9 @@ export function FormatBar({
   selectionCount,
   onAddBox,
   onAddImage,
+  onAddShape,
   onPatch,
+  onShapePatch,
   onAlign,
   onDistribute,
   onFit,
@@ -54,7 +67,9 @@ export function FormatBar({
   selectionCount: number;
   onAddBox: () => void;
   onAddImage: () => void;
+  onAddShape: (shape: ShapeKind, cornerRadius: number) => void;
   onPatch: (patch: BoxPatch) => void;
+  onShapePatch: (patch: BoxPatch) => void;
   onAlign: (edge: AlignEdge, target: AlignTarget) => void;
   onDistribute: (axis: DistributeAxis, target: AlignTarget) => void;
   onFit: (mode: FitMode) => void;
@@ -64,25 +79,30 @@ export function FormatBar({
   newSlideControl?: ReactNode;
 }) {
   const image = box ? isImageBox(box) : false;
-  const text = image ? null : box;
+  const shapeBox = box && isShapeBox(box) ? box : null;
+  const text = image || !box || shapeBox ? null : box;
   const locked = Boolean(box?.locked);
   const frameLocked = locked || Boolean(box?.positionLocked);
   const points = text ? Math.round(text.fontSize * slidePoints) : 80;
   const [sizeDraft, setSizeDraft] = useState<string | null>(null);
   const [alignTarget, setAlignTarget] = useState<AlignTarget>("slide");
-  const [openMenu, setOpenMenu] = useState<"align" | "more" | "color" | null>(null);
+  const [openMenu, setOpenMenu] = useState<"align" | "more" | "color" | "shape" | null>(null);
   const alignOpen = openMenu === "align";
   const moreOpen = openMenu === "more";
   const colorOpen = openMenu === "color";
+  const shapeOpen = openMenu === "shape";
   const alignRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLDivElement>(null);
   const colorRef = useRef<HTMLDivElement>(null);
+  const shapeRef = useRef<HTMLDivElement>(null);
   const alignMenuRef = useRef<HTMLDivElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const colorMenuRef = useRef<HTMLDivElement>(null);
+  const shapeMenuRef = useRef<HTMLDivElement>(null);
   const alignStyle = useMenuPosition(alignOpen, alignRef, alignMenuRef);
   const moreStyle = useMenuPosition(moreOpen, moreRef, moreMenuRef);
   const colorStyle = useMenuPosition(colorOpen, colorRef, colorMenuRef);
+  const shapeStyle = useMenuPosition(shapeOpen, shapeRef, shapeMenuRef);
   const closeMenu = useCallback(() => setOpenMenu(null), []);
   const canDistribute = alignTarget === "slide" ? selectionCount >= 2 : selectionCount >= 3;
   const fontOptions = text && !fonts.includes(text.fontFamily) ? [text.fontFamily, ...fonts] : fonts;
@@ -94,7 +114,8 @@ export function FormatBar({
   const weightRange = selectedFace ? variableWeightRange(selectedFace) : null;
   const currentWeight = text?.fontWeight ?? 400;
   const showWeight = Boolean(text && (weightRange || currentWeight !== 400));
-  const color = text?.color ?? "#FFFFFF";
+  const color = shapeBox ? shapeBox.color : (text?.color ?? "#FFFFFF");
+  const colorLabel = shapeBox ? "Shape fill color" : "Text color";
   const baseWeights = FONT_WEIGHT_OPTIONS.filter(
     (option) => !weightRange || (option.value >= weightRange[0] && option.value <= weightRange[1]),
   );
@@ -114,6 +135,7 @@ export function FormatBar({
   useDismiss(alignOpen, closeMenu, alignRef);
   useDismiss(moreOpen, closeMenu, moreRef);
   useDismiss(colorOpen, closeMenu, colorRef);
+  useDismiss(shapeOpen, closeMenu, shapeRef);
 
   const commitSize = (raw: string) => {
     const next = Number(raw);
@@ -121,209 +143,290 @@ export function FormatBar({
     setSizeDraft(null);
   };
 
-  const toggleMenu = (menu: "align" | "more" | "color") => {
+  const toggleMenu = (menu: "align" | "more" | "color" | "shape") => {
     setOpenMenu((current) => (current === menu ? null : menu));
   };
+
+  const applyColor = (value: string) => {
+    if (shapeBox) onShapePatch({ color: value });
+    else onPatch({ color: value });
+  };
+
+  const focusFirstFromKeys = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    menu: "more" | "shape",
+    menuRef: RefObject<HTMLDivElement | null>,
+  ) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    setOpenMenu(menu);
+    requestAnimationFrame(() => {
+      const items = menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+      if (!items?.length) return;
+      items[event.key === "ArrowUp" ? items.length - 1 : 0]?.focus();
+    });
+  };
+
+  const colorControl = (
+    <div className="overflow-wrap" ref={colorRef}>
+      <button
+        type="button"
+        className={colorOpen ? "tool is-icon color-trigger is-on" : "tool is-icon color-trigger"}
+        aria-label={colorLabel}
+        title={colorLabel}
+        aria-haspopup="dialog"
+        aria-expanded={colorOpen}
+        disabled={shapeBox ? locked : !text || locked}
+        onClick={() => toggleMenu("color")}
+      >
+        <span className="color-dot" style={{ background: color }} aria-hidden="true" />
+      </button>
+      {colorOpen && (shapeBox || text) ? (
+        <div
+          className="overflow-menu color-menu"
+          role="dialog"
+          aria-label={colorLabel}
+          ref={colorMenuRef}
+          style={colorStyle}
+        >
+          <p className="overflow-heading">{shapeBox ? "Shape fill" : "Text color"}</p>
+          <div className="color-swatches">
+            {SWATCHES.map((swatch) => (
+              <button
+                key={swatch}
+                type="button"
+                className={color.toLowerCase() === swatch.toLowerCase() ? "swatch is-on" : "swatch"}
+                style={{ background: swatch }}
+                aria-label={swatch}
+                aria-pressed={color.toLowerCase() === swatch.toLowerCase()}
+                disabled={locked}
+                onClick={() => {
+                  applyColor(swatch);
+                  closeMenu();
+                }}
+              />
+            ))}
+          </div>
+          <label className="color-custom">
+            <span>Custom</span>
+            <input
+              className="color-input"
+              type="color"
+              aria-label="Custom color"
+              disabled={locked}
+              value={/^#[0-9a-fA-F]{6}$/.test(color) ? color : "#FFFFFF"}
+              onChange={(event) => applyColor(event.target.value)}
+            />
+            <code>{color.toUpperCase()}</code>
+          </label>
+        </div>
+      ) : null}
+    </div>
+  );
 
   return (
     <div className="ribbon" role="toolbar" aria-label="Slide formatting">
       <div className="ribbon-group" role="group" aria-label="Insert">
         {newSlideControl}
-        <button type="button" className="tool" onClick={onAddBox}>
-          Text box
+        <button type="button" className="tool is-icon" aria-label="Add text box" title="Add text box" onClick={onAddBox}>
+          <TextBoxIcon />
         </button>
-        <button type="button" className="tool" onClick={onAddImage}>
-          Image
+        <button type="button" className="tool is-icon" aria-label="Add image" title="Add image" onClick={onAddImage}>
+          <ImageIcon />
         </button>
+        <div className="overflow-wrap" ref={shapeRef}>
+          <button
+            type="button"
+            className={shapeOpen ? "tool shape-trigger is-on" : "tool shape-trigger"}
+            aria-label="Add shape"
+            title="Add shape"
+            aria-haspopup="menu"
+            aria-expanded={shapeOpen}
+            onClick={() => toggleMenu("shape")}
+            onKeyDown={(event) => focusFirstFromKeys(event, "shape", shapeMenuRef)}
+          >
+            <ShapesIcon />
+            <span className="overflow-caret" aria-hidden="true" />
+          </button>
+          {shapeOpen ? (
+            <div
+              className="overflow-menu shape-menu"
+              role="menu"
+              aria-label="Add shape"
+              ref={shapeMenuRef}
+              style={shapeStyle}
+              onKeyDown={onMenuKeyDown}
+            >
+              <p className="overflow-heading">Shapes</p>
+              <div className="shape-grid">
+                {INSERT_SHAPES.map((option) => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="menuitem"
+                    className="shape-item"
+                    aria-label={option.label}
+                    onClick={() => {
+                      closeMenu();
+                      onAddShape(option.shape, option.cornerRadius);
+                    }}
+                  >
+                    <ShapeIcon shape={option.shape} rounded={option.rounded} />
+                    <span>{option.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </div>
       </div>
 
-      <div className="ribbon-group" role="group" aria-label="Text">
-        <label className="tool-field">
-          <span className="sr">Font</span>
-          <select
-            aria-label="Font"
-            disabled={!text || locked}
-            value={text?.fontFamily ?? "Visby CF Extra Bold"}
-            onChange={(event) => {
-              const family = event.target.value;
-              const nextFace = uploadedFonts.find(
-                (font) => font.style === "normal" && font.family.toLowerCase() === family.toLowerCase(),
-              ) ?? uploadedFonts.find((font) => font.family.toLowerCase() === family.toLowerCase());
-              if (nextFace && variableWeightRange(nextFace)) onPatch({ fontFamily: family });
-              else onPatch({ fontFamily: family, fontWeight: 400 });
-            }}
-          >
-            {fontOptions.map((family) => (
-              <option key={family} value={family}>
-                {family.startsWith("Visby CF") ? family.replace("Visby CF", "Visby") : family}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="tool-field">
-          <span className="sr">Font size</span>
-          <input
-            aria-label="Font size"
-            inputMode="numeric"
-            disabled={!text || locked}
-            value={sizeDraft ?? (text ? String(points) : "")}
-            onFocus={() => setSizeDraft(String(points))}
-            onChange={(event) => {
-              setSizeDraft(event.target.value);
-              const next = Number(event.target.value);
-              if (Number.isFinite(next) && next >= 8 && next <= slidePoints) onPatch({ fontSize: next / slidePoints });
-            }}
-            onBlur={(event) => commitSize(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") event.currentTarget.blur();
-            }}
-          />
-        </label>
-        {showWeight ? (
+      {shapeBox ? (
+        <div className="ribbon-group" role="group" aria-label="Shape">
           <label className="tool-field">
-            <span className="sr">Font weight</span>
+            <span className="sr">Shape</span>
             <select
-              aria-label="Font weight"
-              disabled={!text || locked}
-              value={String(currentWeight)}
-              onChange={(event) => onPatch({ fontWeight: Number(event.target.value) })}
+              aria-label="Shape"
+              disabled={locked}
+              value={shapeBox.shape ?? "rect"}
+              onChange={(event) => {
+                if (isShapeKind(event.target.value)) onShapePatch({ shape: event.target.value });
+              }}
             >
-              {weightOptions.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label} ({option.value})
+              <option value="rect">Rectangle</option>
+              <option value="ellipse">Ellipse</option>
+              <option value="triangle">Triangle</option>
+              <option value="diamond">Diamond</option>
+              <option value="arrow">Arrow</option>
+            </select>
+          </label>
+          {colorControl}
+        </div>
+      ) : (
+        <div className="ribbon-group" role="group" aria-label="Text">
+          <label className="tool-field">
+            <span className="sr">Font</span>
+            <select
+              aria-label="Font"
+              disabled={!text || locked}
+              value={text?.fontFamily ?? "Visby CF Extra Bold"}
+              onChange={(event) => {
+                const family = event.target.value;
+                const nextFace = uploadedFonts.find(
+                  (font) => font.style === "normal" && font.family.toLowerCase() === family.toLowerCase(),
+                ) ?? uploadedFonts.find((font) => font.family.toLowerCase() === family.toLowerCase());
+                if (nextFace && variableWeightRange(nextFace)) onPatch({ fontFamily: family });
+                else onPatch({ fontFamily: family, fontWeight: 400 });
+              }}
+            >
+              {fontOptions.map((family) => (
+                <option key={family} value={family}>
+                  {family.startsWith("Visby CF") ? family.replace("Visby CF", "Visby") : family}
                 </option>
               ))}
             </select>
           </label>
-        ) : null}
-        <button
-          type="button"
-          className={text?.italic ? "tool is-on" : "tool"}
-          aria-pressed={Boolean(text?.italic)}
-          disabled={!text || locked}
-          onClick={() => text && onPatch({ italic: !text.italic })}
-        >
-          Italic
-        </button>
-        <div className="overflow-wrap" ref={colorRef}>
-          <button
-            type="button"
-            className={colorOpen ? "tool color-trigger is-on" : "tool color-trigger"}
-            aria-label="Text color"
-            title="Text color"
-            aria-haspopup="dialog"
-            aria-expanded={colorOpen}
-            disabled={!text || locked}
-            onClick={() => toggleMenu("color")}
-          >
-            <span className="color-dot" style={{ background: color }} aria-hidden="true" />
-            Color
-            <span className="overflow-caret" aria-hidden="true" />
-          </button>
-          {colorOpen && text ? (
-            <div
-              className="overflow-menu color-menu"
-              role="dialog"
-              aria-label="Text color"
-              ref={colorMenuRef}
-              style={colorStyle}
-            >
-              <p className="overflow-heading">Text color</p>
-              <div className="color-swatches">
-                {SWATCHES.map((swatch) => (
-                  <button
-                    key={swatch}
-                    type="button"
-                    className={color.toLowerCase() === swatch.toLowerCase() ? "swatch is-on" : "swatch"}
-                    style={{ background: swatch }}
-                    aria-label={swatch}
-                    aria-pressed={color.toLowerCase() === swatch.toLowerCase()}
-                    disabled={locked}
-                    onClick={() => {
-                      onPatch({ color: swatch });
-                      closeMenu();
-                    }}
-                  />
+          <label className="tool-field">
+            <span className="sr">Font size</span>
+            <input
+              aria-label="Font size"
+              inputMode="numeric"
+              disabled={!text || locked}
+              value={sizeDraft ?? (text ? String(points) : "")}
+              onFocus={() => setSizeDraft(String(points))}
+              onChange={(event) => {
+                setSizeDraft(event.target.value);
+                const next = Number(event.target.value);
+                if (Number.isFinite(next) && next >= 8 && next <= slidePoints) onPatch({ fontSize: next / slidePoints });
+              }}
+              onBlur={(event) => commitSize(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+              }}
+            />
+          </label>
+          {showWeight ? (
+            <label className="tool-field">
+              <span className="sr">Font weight</span>
+              <select
+                aria-label="Font weight"
+                disabled={!text || locked}
+                value={String(currentWeight)}
+                onChange={(event) => onPatch({ fontWeight: Number(event.target.value) })}
+              >
+                {weightOptions.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label} ({option.value})
+                  </option>
                 ))}
-              </div>
-              <label className="color-custom">
-                <span>Custom</span>
-                <input
-                  className="color-input"
-                  type="color"
-                  aria-label="Custom color"
-                  disabled={locked}
-                  value={/^#[0-9a-fA-F]{6}$/.test(color) ? color : "#FFFFFF"}
-                  onChange={(event) => onPatch({ color: event.target.value })}
-                />
-                <code>{color.toUpperCase()}</code>
-              </label>
-            </div>
+              </select>
+            </label>
           ) : null}
-        </div>
-        <div className="overflow-wrap" ref={moreRef}>
           <button
             type="button"
-            className={moreOpen ? "tool overflow-trigger is-on" : "tool overflow-trigger"}
-            aria-label="More text options"
-            title="Fit options"
-            aria-haspopup="menu"
-            aria-expanded={moreOpen}
-            disabled={!text || frameLocked}
-            onClick={() => toggleMenu("more")}
-            onKeyDown={(event) => {
-              if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-              event.preventDefault();
-              setOpenMenu("more");
-              requestAnimationFrame(() => {
-                const items = moreMenuRef.current?.querySelectorAll<HTMLButtonElement>(
-                  '[role="menuitem"]:not(:disabled)',
-                );
-                if (!items?.length) return;
-                items[event.key === "ArrowUp" ? items.length - 1 : 0]?.focus();
-              });
-            }}
+            className={text?.italic ? "tool is-icon is-on" : "tool is-icon"}
+            aria-label="Italic"
+            title="Italic"
+            aria-pressed={Boolean(text?.italic)}
+            disabled={!text || locked}
+            onClick={() => text && onPatch({ italic: !text.italic })}
           >
-            More
-            <span className="overflow-caret" aria-hidden="true" />
+            <ItalicIcon />
           </button>
-          {moreOpen ? (
-            <div
-              className="overflow-menu text-menu"
-              role="menu"
+          {colorControl}
+          <div className="overflow-wrap" ref={moreRef}>
+            <button
+              type="button"
+              className={moreOpen ? "tool overflow-trigger is-on" : "tool overflow-trigger"}
               aria-label="More text options"
-              ref={moreMenuRef}
-              style={moreStyle}
-              onKeyDown={onMenuKeyDown}
+              title="Fit options"
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+              disabled={!text || frameLocked}
+              onClick={() => toggleMenu("more")}
+              onKeyDown={(event) => focusFirstFromKeys(event, "more", moreMenuRef)}
             >
-              <button
-                type="button"
-                role="menuitem"
-                className="overflow-action"
-                disabled={!text || frameLocked}
-                onClick={() => {
-                  closeMenu();
-                  onFit("width");
-                }}
+              More
+              <span className="overflow-caret" aria-hidden="true" />
+            </button>
+            {moreOpen ? (
+              <div
+                className="overflow-menu text-menu"
+                role="menu"
+                aria-label="More text options"
+                ref={moreMenuRef}
+                style={moreStyle}
+                onKeyDown={onMenuKeyDown}
               >
-                Fit to slide width
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="overflow-action"
-                disabled={!text || frameLocked}
-                onClick={() => {
-                  closeMenu();
-                  onFit("text");
-                }}
-              >
-                Fit text
-              </button>
-            </div>
-          ) : null}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="overflow-action"
+                  disabled={!text || frameLocked}
+                  onClick={() => {
+                    closeMenu();
+                    onFit("width");
+                  }}
+                >
+                  Fit to slide width
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="overflow-action"
+                  disabled={!text || frameLocked}
+                  onClick={() => {
+                    closeMenu();
+                    onFit("text");
+                  }}
+                >
+                  Fit text
+                </button>
+              </div>
+            ) : null}
+          </div>
         </div>
-      </div>
+      )}
 
       {image ? (
         <div className="ribbon-group" role="group" aria-label="Image">
@@ -469,6 +572,106 @@ export function FormatBar({
   );
 }
 
+/** Fill, roundness, and opacity controls for a selected shape. */
+export function ShapeControls({
+  box,
+  locked,
+  onPatch,
+}: {
+  box: TextBox;
+  locked: boolean;
+  onPatch: (patch: BoxPatch) => void;
+}) {
+  const shape = isShapeBox(box) ? box.shape : "rect";
+  const color = box.color;
+  const validColor = /^#[0-9a-fA-F]{6}$/.test(color) ? color : "#E4C27A";
+  const opacity = box.opacity ?? 1;
+  const roundness = Math.round((box.cornerRadius ?? 0) * 200);
+  return (
+    <div className="image-controls shape-controls">
+      <div className="image-controls-head">
+        <h3>Shape adjustments</h3>
+      </div>
+      <label className="shape-field">
+        <span>Shape</span>
+        <select
+          aria-label="Shape type"
+          disabled={locked}
+          value={shape}
+          onChange={(event) => {
+            if (isShapeKind(event.target.value)) onPatch({ shape: event.target.value });
+          }}
+        >
+          <option value="rect">Rectangle</option>
+          <option value="ellipse">Ellipse</option>
+          <option value="triangle">Triangle</option>
+          <option value="diamond">Diamond</option>
+          <option value="arrow">Arrow</option>
+        </select>
+      </label>
+      <div className="shape-fill">
+        <span>Fill</span>
+        <div className="color-swatches shape-swatches">
+          {SWATCHES.map((swatch) => (
+            <button
+              key={swatch}
+              type="button"
+              className={color.toLowerCase() === swatch.toLowerCase() ? "swatch is-on" : "swatch"}
+              style={{ background: swatch }}
+              aria-label={`Fill ${swatch}`}
+              aria-pressed={color.toLowerCase() === swatch.toLowerCase()}
+              disabled={locked}
+              onClick={() => onPatch({ color: swatch })}
+            />
+          ))}
+        </div>
+        <label className="color-custom shape-custom">
+          <span>Custom</span>
+          <input
+            className="color-input"
+            type="color"
+            aria-label="Custom fill color"
+            disabled={locked}
+            value={validColor}
+            onChange={(event) => onPatch({ color: event.target.value })}
+          />
+          <code>{validColor.toUpperCase()}</code>
+        </label>
+      </div>
+      {shape === "rect" ? (
+        <label className="image-slider">
+          <span>Roundness</span>
+          <input
+            type="range"
+            aria-label="Roundness"
+            min={0}
+            max={100}
+            step={1}
+            disabled={locked}
+            value={roundness}
+            onChange={(event) => onPatch({ cornerRadius: Number(event.currentTarget.value) / 200 })}
+          />
+          <output>{roundness}%</output>
+        </label>
+      ) : null}
+      <label className="image-slider">
+        <span>Opacity</span>
+        <input
+          type="range"
+          aria-label="Opacity"
+          min={0}
+          max={100}
+          step={1}
+          disabled={locked}
+          value={Math.round(opacity * 100)}
+          onChange={(event) => onPatch({ opacity: Number(event.currentTarget.value) / 100 })}
+        />
+        <output>{Math.round(opacity * 100)}%</output>
+      </label>
+    </div>
+  );
+}
+
 function useDismiss(
   open: boolean,
   setOpen: (open: boolean) => void,
@@ -559,6 +762,58 @@ function onMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
   else if (event.key === "ArrowDown") next = current < 0 ? 0 : (current + 1) % items.length;
   else if (event.key === "ArrowUp") next = current <= 0 ? items.length - 1 : current - 1;
   items[next]?.focus();
+}
+
+function TextBoxIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <rect x="2" y="3" width="12" height="10" rx="1.5" />
+      <path d="M5.2 6.2h5.6M8 6.2v4.2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function ImageIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <rect x="2" y="3" width="12" height="10" rx="1.5" />
+      <circle cx="5.6" cy="6.3" r="1" />
+      <path d="m2.8 11 3-2.8 2.2 2 1.5-1.4 2.7 2.6" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function ItalicIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M7 3h5M4.5 13h5M9.4 3l-2.4 10" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function ShapesIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <rect x="7.5" y="2.5" width="6" height="6" rx="1.2" />
+      <circle cx="6" cy="10" r="4" />
+    </svg>
+  );
+}
+
+function ShapeIcon({ shape, rounded = false }: { shape: ShapeKind; rounded?: boolean }) {
+  const fill = { fill: "currentColor", stroke: "none" } as const;
+  let art;
+  if (shape === "ellipse") art = <ellipse cx="9" cy="9" rx="7" ry="6" {...fill} />;
+  else if (shape === "triangle") art = <polygon points="9,1.5 16.5,15.5 1.5,15.5" {...fill} />;
+  else if (shape === "diamond") art = <polygon points="9,1.5 16.5,9 9,16.5 1.5,9" {...fill} />;
+  else if (shape === "arrow") {
+    art = <polygon points="1.5,6 9.5,6 9.5,2.5 16.5,9 9.5,15.5 9.5,12 1.5,12" {...fill} />;
+  } else art = <rect x="1.5" y="3.5" width="15" height="11" rx={rounded ? 3.5 : 1.2} {...fill} />;
+  return (
+    <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+      {art}
+    </svg>
+  );
 }
 
 function DistributeIcon({ axis }: { axis: DistributeAxis }) {

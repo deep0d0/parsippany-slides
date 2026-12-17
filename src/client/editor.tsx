@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   ATTENDANCE_BACKGROUND,
   ATTENDANCE_KIND,
@@ -10,12 +10,15 @@ import {
   MAX_ADVANCE_SECONDS,
   MIN_ADVANCE_SECONDS,
   isImageBox,
+  isShapeBox,
   isSvgBox,
   isSponsorSlide,
   slideLabel,
   visibleSlides,
   type BoxPatch,
   type ImageFit,
+  type ShapeKind,
+  type Slide,
   type TextBox,
 } from "../shared/types";
 import { alignFrames, distributeFrames, type AlignEdge, type AlignTarget, type DistributeAxis } from "./align";
@@ -25,11 +28,11 @@ import { ApplyStylePanel, SaveStylePanel } from "./design-panels";
 import { fitBox, type FitMode } from "./fit-text";
 import { ContextMenu, type MenuItem } from "./context-menu";
 import { FileMenu } from "./file-menu";
-import { FormatBar } from "./format-bar";
+import { FormatBar, ShapeControls } from "./format-bar";
 import { useFonts } from "./fonts";
 import { useDeckHistory } from "./history";
 import { LayersPanel } from "./layers";
-import { duplicateSlide, imageBox, nativeImageFrame, newId, textBox } from "./ids";
+import { duplicateSlide, imageBox, nativeImageFrame, newId, shapeBox, textBox } from "./ids";
 import { saveImage } from "./media";
 import { NewSlideMenu } from "./new-slide-menu";
 import { SlideView } from "./slide-view";
@@ -66,12 +69,21 @@ export function Editor() {
   const attendanceHandler = useRef<(file: File) => void>(() => {});
   const openFileId = useRef<string | null>(null);
   const clipboard = useRef<TextBox[]>([]);
+  const railRef = useRef<HTMLElement>(null);
+  const suppressSlideClick = useRef(false);
+  const [slideDrag, setSlideDrag] = useState<{
+    id: string;
+    slot: number;
+    vertical: boolean;
+    marker: { top?: number; left?: number; width: number; height: number };
+  } | null>(null);
   const slide = state
     ? (state.deck.slides.find((item) => item.id === selectedSlideId) ?? state.deck.slides[0])
     : undefined;
   const primaryId = selectedIds[selectedIds.length - 1] ?? null;
   const box = slide?.boxes.find((item) => item.id === primaryId) ?? null;
   const selectedImage = box ? isImageBox(box) : false;
+  const selectedShape = box ? isShapeBox(box) : false;
   const attendanceSlide = slide?.kind === ATTENDANCE_KIND;
   const sponsorTagged = slide ? isSponsorSlide(slide) : false;
 
@@ -90,7 +102,7 @@ export function Editor() {
   useEffect(() => {
     const field = lineField.current;
     if (!field) return;
-    if (!box || isImageBox(box)) {
+    if (!box || isImageBox(box) || isShapeBox(box)) {
       field.value = "";
       delete field.dataset.box;
       return;
@@ -216,7 +228,6 @@ export function Editor() {
   const screenIndex = state.hold && state.heldDeck ? state.heldIndex : state.index;
   const onScreenId = screen[screenIndex]?.id;
   const visibleIndex = slide ? visibleSlides(state.deck).findIndex((item) => item.id === slide.id) : -1;
-  const origin = window.location.origin;
   const selectBox = (boxId: string, shift = false) => {
     if (!boxId) {
       setSelectedIds([]);
@@ -238,6 +249,18 @@ export function Editor() {
   const patchImage = (patch: BoxPatch) => {
     if (!box || !isImageBox(box) || box.locked) return;
     send({ type: "updateBox", slideId: slide.id, boxId: box.id, patch });
+  };
+  const patchShape = (patch: BoxPatch) => {
+    for (const item of slide.boxes) {
+      if (!selectedIds.includes(item.id) || !isShapeBox(item) || item.locked) continue;
+      send({ type: "updateBox", slideId: slide.id, boxId: item.id, patch });
+    }
+  };
+  const addShape = (shape: ShapeKind, cornerRadius: number) => {
+    const created = shapeBox(shape, cornerRadius);
+    send({ type: "addBox", slideId: slide.id, box: created });
+    setSelectedIds([created.id]);
+    setEditingId(null);
   };
   const align = (edge: AlignEdge, target: AlignTarget) => {
     const chosen = slide.boxes.filter(
@@ -293,13 +316,20 @@ export function Editor() {
     const { id: _ignored, ...rest } = source;
     delete rest.locked;
     delete rest.positionLocked;
-    const created = isImageBox(source)
-      ? imageBox(source.src, source.aspect ?? 16 / 9, source.fit)
-      : textBox({
-          ...rest,
+    const created = isShapeBox(source)
+      ? {
+          ...structuredClone(rest),
+          id: newId("b"),
           x: Math.min(source.x + 0.03, Math.max(0, 1 - source.w)),
           y: Math.min(source.y + 0.03, Math.max(0, 1 - source.h)),
-        });
+        } as TextBox
+      : isImageBox(source)
+        ? imageBox(source.src, source.aspect ?? 16 / 9, source.fit)
+        : textBox({
+            ...rest,
+            x: Math.min(source.x + 0.03, Math.max(0, 1 - source.w)),
+            y: Math.min(source.y + 0.03, Math.max(0, 1 - source.h)),
+          });
     if (isImageBox(created)) {
       created.x = Math.min(source.x + 0.03, Math.max(0, 1 - source.w));
       created.y = Math.min(source.y + 0.03, Math.max(0, 1 - source.h));
@@ -489,6 +519,167 @@ export function Editor() {
       },
     ];
   };
+  const beginSlideReorder = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    item: Slide,
+    from: number,
+  ) => {
+    if (event.button !== 0 || event.pointerType === "touch" || item.kind === ATTENDANCE_KIND) return;
+    const rail = railRef.current;
+    if (!rail) return;
+    const thumb = event.currentTarget;
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const slideCount = state.deck.slides.length;
+    const minSlot = state.deck.slides[0]?.kind === ATTENDANCE_KIND ? 1 : 0;
+    let lastX = startX;
+    let lastY = startY;
+    let moved = false;
+    let slot = from;
+    let frame = 0;
+
+    const isVertical = () => getComputedStyle(rail).flexDirection !== "row";
+    const thumbs = () => Array.from(rail.querySelectorAll<HTMLElement>("[data-slide-id]"));
+
+    const updateDrag = () => {
+      const items = thumbs();
+      if (!items.length) return;
+      const vertical = isVertical();
+      const railRect = rail.getBoundingClientRect();
+      let nextSlot = 0;
+      for (const element of items) {
+        const rect = element.getBoundingClientRect();
+        const mid = vertical ? rect.top + rect.height / 2 : rect.left + rect.width / 2;
+        if ((vertical ? lastY : lastX) > mid) nextSlot += 1;
+      }
+      slot = Math.max(minSlot, Math.min(slideCount, nextSlot));
+      const gap = 7;
+      let marker: { top?: number; left?: number; width: number; height: number };
+      if (vertical) {
+        const first = items[0].getBoundingClientRect();
+        const last = items[items.length - 1].getBoundingClientRect();
+        let y: number;
+        if (slot <= 0) y = first.top - gap / 2;
+        else if (slot >= items.length) y = last.bottom + gap / 2;
+        else {
+          y = (items[slot - 1].getBoundingClientRect().bottom + items[slot].getBoundingClientRect().top) / 2;
+        }
+        marker = {
+          top: y - railRect.top + rail.scrollTop - 1.5,
+          left: 4,
+          width: Math.max(20, rail.clientWidth - 8),
+          height: 3,
+        };
+      } else {
+        const first = items[0].getBoundingClientRect();
+        const last = items[items.length - 1].getBoundingClientRect();
+        let x: number;
+        if (slot <= 0) x = first.left - gap / 2;
+        else if (slot >= items.length) x = last.right + gap / 2;
+        else {
+          x = (items[slot - 1].getBoundingClientRect().right + items[slot].getBoundingClientRect().left) / 2;
+        }
+        marker = {
+          left: x - railRect.left + rail.scrollLeft - 1.5,
+          top: first.top - railRect.top + rail.scrollTop,
+          width: 3,
+          height: first.height,
+        };
+      }
+      setSlideDrag({ id: item.id, slot, vertical, marker });
+    };
+
+    const autoScroll = () => {
+      if (!moved) return;
+      const rect = rail.getBoundingClientRect();
+      const edge = 42;
+      const vertical = isVertical();
+      if (vertical) {
+        let delta = 0;
+        if (lastY < rect.top + edge) delta = -Math.ceil((rect.top + edge - lastY) / 3);
+        else if (lastY > rect.bottom - edge) delta = Math.ceil((lastY - (rect.bottom - edge)) / 3);
+        if (delta) {
+          const before = rail.scrollTop;
+          rail.scrollTop += delta;
+          if (rail.scrollTop !== before) updateDrag();
+        }
+      } else {
+        let delta = 0;
+        if (lastX < rect.left + edge) delta = -Math.ceil((rect.left + edge - lastX) / 3);
+        else if (lastX > rect.right - edge) delta = Math.ceil((lastX - (rect.right - edge)) / 3);
+        if (delta) {
+          const before = rail.scrollLeft;
+          rail.scrollLeft += delta;
+          if (rail.scrollLeft !== before) updateDrag();
+        }
+      }
+      frame = requestAnimationFrame(autoScroll);
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      if (!moved) {
+        if (Math.hypot(lastX - startX, lastY - startY) < 5) return;
+        moved = true;
+        suppressSlideClick.current = true;
+        try {
+          thumb.setPointerCapture(pointerId);
+        } catch {
+          // Pointer capture is optional.
+        }
+        rail.classList.add("is-reordering");
+        document.body.classList.add("is-reordering-slide");
+        setSelectedSlideId(item.id);
+        setSelectedIds([]);
+        setEditingId(null);
+        frame = requestAnimationFrame(autoScroll);
+      }
+      updateDrag();
+    };
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("blur", cancel);
+      cancelAnimationFrame(frame);
+      rail.classList.remove("is-reordering");
+      document.body.classList.remove("is-reordering-slide");
+      setSlideDrag(null);
+      try {
+        if (thumb.hasPointerCapture(pointerId)) thumb.releasePointerCapture(pointerId);
+      } catch {
+        // Ignore a pointer that is already gone.
+      }
+      if (moved) {
+        window.setTimeout(() => {
+          suppressSlideClick.current = false;
+        }, 0);
+      }
+    };
+    const finish = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      cleanup();
+      if (!moved) return;
+      const dest = slot > from ? slot - 1 : slot;
+      if (dest !== from) send({ type: "moveSlide", slideId: item.id, toIndex: dest });
+    };
+    const cancel = (ev?: Event) => {
+      if (ev instanceof PointerEvent && ev.pointerId !== pointerId) return;
+      cleanup();
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") cancel(ev);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("blur", cancel);
+  };
 
   return (
     <div className="editor">
@@ -581,7 +772,9 @@ export function Editor() {
           setEditingId(created.id);
         }}
         onAddImage={() => imagePickerRef.current?.click()}
+        onAddShape={addShape}
         onPatch={patchBox}
+        onShapePatch={patchShape}
         onAlign={align}
         onDistribute={distribute}
         onFit={(mode) => void fit(mode)}
@@ -613,7 +806,7 @@ export function Editor() {
       />
 
       <div className="workspace">
-        <aside className="rail" aria-label="Slides">
+        <aside className="rail" aria-label="Slides" ref={railRef}>
           {state.deck.slides.map((item, index) => {
             const onScreen = item.id === onScreenId;
             const selected = item.id === slide?.id;
@@ -621,26 +814,30 @@ export function Editor() {
               <button
                 key={item.id}
                 type="button"
-                className={["thumb", selected ? "is-selected" : "", item.hidden ? "is-hidden" : ""]
+                data-slide-id={item.id}
+                className={["thumb", selected ? "is-selected" : "", item.hidden ? "is-hidden" : "", slideDrag?.id === item.id ? "is-dragging" : ""]
                   .filter(Boolean)
                   .join(" ")}
                 aria-current={onScreen ? "true" : undefined}
                 aria-label={`Slide ${index + 1}. ${slideLabel(item, index + 1)}${item.hidden ? ". Hidden" : ""}${onScreen ? ". On screen" : ""}`}
-                draggable={item.kind !== ATTENDANCE_KIND}
-                onDragStart={(event) => {
-                  if (item.kind === ATTENDANCE_KIND) {
-                    event.preventDefault();
-                    return;
-                  }
-                  event.dataTransfer.setData("text/plain", item.id);
-                  event.dataTransfer.effectAllowed = "move";
+                onPointerDown={(event) => {
+                  suppressSlideClick.current = false;
+                  beginSlideReorder(event, item, index);
                 }}
-                onDragOver={(event) => event.preventDefault()}
-                onDrop={(event) => {
+                onDragStart={(event) => event.preventDefault()}
+                onKeyDown={(event) => {
+                  if (!event.altKey || item.kind === ATTENDANCE_KIND) return;
+                  const delta =
+                    event.key === "ArrowUp" || event.key === "ArrowLeft"
+                      ? -1
+                      : event.key === "ArrowDown" || event.key === "ArrowRight"
+                        ? 1
+                        : 0;
+                  if (!delta) return;
                   event.preventDefault();
-                  const slideId = event.dataTransfer.getData("text/plain");
-                  if (!slideId || slideId === item.id) return;
-                  send({ type: "moveSlide", slideId, toIndex: index });
+                  const first = state.deck.slides[0]?.kind === ATTENDANCE_KIND ? 1 : 0;
+                  const dest = Math.max(first, Math.min(state.deck.slides.length - 1, index + delta));
+                  if (dest !== index) send({ type: "moveSlide", slideId: item.id, toIndex: dest });
                 }}
                 onContextMenu={(event) => {
                   event.preventDefault();
@@ -650,6 +847,10 @@ export function Editor() {
                   setMenu({ kind: "slide", slideId: item.id, x: event.clientX, y: event.clientY });
                 }}
                 onClick={() => {
+                  if (suppressSlideClick.current) {
+                    suppressSlideClick.current = false;
+                    return;
+                  }
                   setSelectedSlideId(item.id);
                   setSelectedIds([]);
                   setEditingId(null);
@@ -668,9 +869,33 @@ export function Editor() {
               </button>
             );
           })}
+          {slideDrag ? (
+            <div
+              className={
+                slideDrag.vertical
+                  ? "slide-drop-indicator is-vertical"
+                  : "slide-drop-indicator is-horizontal"
+              }
+              style={{
+                top: slideDrag.marker.top,
+                left: slideDrag.marker.left,
+                width: slideDrag.marker.width,
+                height: slideDrag.marker.height,
+              }}
+              aria-hidden="true"
+            />
+          ) : null}
         </aside>
 
-        <main className="canvas">
+        <main
+          className="canvas"
+          onPointerDown={(event) => {
+            if (event.button !== 0) return;
+            if ((event.target as HTMLElement).closest(".slide")) return;
+            selectBox("");
+            setMenu(null);
+          }}
+        >
           {slide ? (
             <div className="stage-wrap">
               <SlideView
@@ -690,9 +915,11 @@ export function Editor() {
                 }}
                 onEdit={setEditingId}
                 onText={(boxId, text) => send({ type: "text", slideId: slide.id, boxId, text })}
-                onFrame={(boxId, frame) =>
-                  send({ type: "updateBox", slideId: slide.id, boxId, patch: frame })
-                }
+                onFrames={(updates) => {
+                  for (const update of updates) {
+                    send({ type: "updateBox", slideId: slide.id, boxId: update.boxId, patch: update.patch });
+                  }
+                }}
               />
             </div>
           ) : null}
@@ -836,39 +1063,46 @@ export function Editor() {
                       : box.positionLocked
                         ? isImageBox(box)
                           ? "Position is locked. Adjust the image here."
-                          : "Position is locked. Double-click the text to edit."
+                          : isShapeBox(box)
+                            ? "Position is locked. Adjust the shape here."
+                            : "Position is locked. Double-click the text to edit."
                         : "Prevent accidental changes."}
                   </span>
                 </div>
               ) : null}
 
-              <label className="field">
-                <span>{selectedImage ? "Image" : box ? "Selected line" : "Line"}</span>
-                <textarea
-                  ref={lineField}
-                  rows={4}
-                  disabled={!box || selectedImage || Boolean(box.locked)}
-                  placeholder={
-                    selectedImage
-                      ? "Scale to slide fills the slide. Keep proportions leaves the photo uncropped."
-                      : box
-                        ? box.locked
-                          ? "Unlock this object to edit the text."
-                          : ""
-                        : "Select a line on the slide"
-                  }
-                  defaultValue={box && !selectedImage ? box.text : ""}
-                  onInput={(event) => {
-                    if (!box || selectedImage || box.locked) return;
-                    send({
-                      type: "text",
-                      slideId: slide.id,
-                      boxId: box.id,
-                      text: event.currentTarget.value,
-                    });
-                  }}
-                />
-              </label>
+              {!selectedShape ? (
+                <label className="field">
+                  <span>{selectedImage ? "Image" : box ? "Selected line" : "Line"}</span>
+                  <textarea
+                    ref={lineField}
+                    rows={4}
+                    disabled={!box || selectedImage || Boolean(box.locked)}
+                    placeholder={
+                      selectedImage
+                        ? "Scale to slide fills the slide. Keep proportions leaves the photo uncropped."
+                        : box
+                          ? box.locked
+                            ? "Unlock this object to edit the text."
+                            : ""
+                          : "Select a line on the slide"
+                    }
+                    defaultValue={box && !selectedImage ? box.text : ""}
+                    onInput={(event) => {
+                      if (!box || selectedImage || box.locked) return;
+                      send({
+                        type: "text",
+                        slideId: slide.id,
+                        boxId: box.id,
+                        text: event.currentTarget.value,
+                      });
+                    }}
+                  />
+                </label>
+              ) : null}
+              {box && isShapeBox(box) ? (
+                <ShapeControls box={box} locked={Boolean(box.locked)} onPatch={patchShape} />
+              ) : null}
               {box && isImageBox(box) ? (
                 <div className="image-controls">
                   <div className="image-controls-head">
@@ -1012,9 +1246,9 @@ export function Editor() {
               <p className="hint">
                 {attendanceSlide
                   ? "The attendance slide always stays first. You can disable it from the slide menu, but it cannot be deleted."
-                  : "New slide opens a menu with Blank slide and the styles from your default template. Add a text box or an image, then right-click to duplicate or delete. Ctrl+C copies the selection and Ctrl+Shift+V pastes it in place (⌘ on a Mac)."}
+                  : "New slide opens a menu with Blank slide and the styles from your default template. Add a text box, image, or shape, then right-click to duplicate or delete. Shift-click selects multiple objects. Shift-drag locks movement to one axis. Ctrl+C copies the selection and Ctrl+Shift+V pastes it in place (⌘ on a Mac)."}
               </p>
-              {box && !isImageBox(box) ? <p className="font-note">{box.fontFamily}</p> : null}
+              {box && !isImageBox(box) && !isShapeBox(box) ? <p className="font-note">{box.fontFamily}</p> : null}
 
               <SecondsField
                 label="Auto-advance"
@@ -1035,26 +1269,6 @@ export function Editor() {
                 the remote.
               </p>
 
-              <label className="field">
-                <span>Play link (screen 1)</span>
-                <input readOnly value={`${origin}/play`} onFocus={(event) => event.currentTarget.select()} />
-              </label>
-              <label className="field">
-                <span>Remote link (screen 1)</span>
-                <input readOnly value={`${origin}/remote`} onFocus={(event) => event.currentTarget.select()} />
-              </label>
-              <label className="field">
-                <span>Play link (screen 2)</span>
-                <input readOnly value={`${origin}/play2`} onFocus={(event) => event.currentTarget.select()} />
-              </label>
-              <label className="field">
-                <span>Remote link (screen 2)</span>
-                <input readOnly value={`${origin}/remote2`} onFocus={(event) => event.currentTarget.select()} />
-              </label>
-              <p className="hint">
-                Both screens show the same slides. Each screen has its own Next, Previous, Hold, and Auto, so
-                two rooms can run different slides from one deck.
-              </p>
             </>
           ) : null}
         </aside>

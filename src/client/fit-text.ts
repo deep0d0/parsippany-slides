@@ -6,7 +6,7 @@ type Stage = { w: number; h: number };
 type Measured = { width: number; height: number; lines: number };
 
 export async function fitBox(box: TextBox, stage: Stage, mode: FitMode): Promise<BoxPatch | null> {
-  if (box.kind === "image") return null;
+  if (box.kind === "image" || box.kind === "shape") return null;
   const text = box.text.replace(/\n$/, "");
   if (!text.trim() || stage.w < 1 || stage.h < 1) return null;
   const sample = { ...box, text };

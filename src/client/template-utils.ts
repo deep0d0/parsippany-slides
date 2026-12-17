@@ -1,3 +1,4 @@
+import { isImageBox, isShapeBox } from "../shared/types";
 import type {
   Slide,
   SlideTemplate,
@@ -82,12 +83,12 @@ export function slideFromTemplate(style: TemplateSlide): Slide {
  */
 export function applyTemplateStyle(current: Slide, style: TemplateSlide): Slide {
   const existingText = current.boxes
-    .filter((box) => box.kind !== "image" && !box.locked)
+    .filter((box) => !isImageBox(box) && !isShapeBox(box) && !box.locked)
     .map((box) => box.text);
   let textIndex = 0;
   const boxes = style.boxes.map((box) => {
     const copy = { ...structuredClone(box), id: newId("b") };
-    if (copy.kind !== "image" && !copy.locked) {
+    if (!isImageBox(copy) && !isShapeBox(copy) && !copy.locked) {
       if (textIndex < existingText.length) copy.text = existingText[textIndex];
       textIndex += 1;
     }
